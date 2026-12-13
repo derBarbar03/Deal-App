@@ -1,4 +1,4 @@
-//! Persistente Einstellungen (JSON unter %APPDATA%\DealApp\config.json).
+//! Persistente Einstellungen (JSON unter %APPDATA%\DealApp\data\config.json).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -60,9 +60,58 @@ pub struct Category {
     pub enabled: bool,
 }
 
+/// Ein RSS-Feed als Deal-Quelle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedSource {
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    // --- Allgemeine Deal-Kriterien --------------------------------------
+    /// Mindest-Rabatt gegenüber dem Durchschnittspreis in Prozent.
+    pub min_discount_pct: u32,
+    /// Preisgrenzen in Euro.
+    pub min_price_eur: f64,
+    pub max_price_eur: f64,
+    /// Mindestens eines dieser Wörter muss im Titel vorkommen (leer = alle).
+    pub include_keywords: String,
+    /// Keines dieser Wörter darf im Titel vorkommen.
+    pub exclude_keywords: String,
+    /// Windows-Benachrichtigungen anzeigen.
+    pub notifications: bool,
+    /// Gleichen Artikel erst wieder melden, wenn er um so viele Prozent
+    /// günstiger ist als bei der letzten Meldung (innerhalb von 24 h).
+    pub renotify_drop_pct: u32,
+    /// Optionaler Amazon-Partner-Tag für Links (z. B. "meintag-21").
+    pub partner_tag: String,
+
+    // --- Quelle: RSS-Feeds (kostenlos) ----------------------------------
+    pub feeds_enabled: bool,
+    pub feeds: Vec<FeedSource>,
+    /// Abfrageintervall der Feeds in Sekunden.
+    pub feed_interval_secs: u64,
+    /// Nur Deals, die bei Amazon(.de) angeboten werden.
+    pub feeds_only_amazon: bool,
+    /// Beiträge, die älter sind, werden ignoriert (Stunden).
+    pub feed_max_age_hours: u32,
+
+    // --- Quelle: Amazon-Merkliste (kostenlos, experimentell) ------------
+    pub amazon_enabled: bool,
+    /// Jeder Artikel der Merkliste wird so oft geprüft (Minuten).
+    pub watch_interval_mins: u32,
+    /// Mindestabstand zwischen zwei Abrufen bei Amazon (Sekunden).
+    pub amazon_min_gap_secs: u32,
+    /// So viele eigene Messungen sind nötig, bevor der Durchschnitt zählt.
+    pub watch_min_samples: u32,
+    /// Feed-Deals mit ASIN vor der Meldung auf amazon.de nachprüfen.
+    pub verify_feed_deals: bool,
+
+    // --- Quelle: Keepa (kostenpflichtig, optional) ----------------------
+    pub keepa_enabled: bool,
     /// Keepa API-Key (https://keepa.com/#!api).
     pub keepa_api_key: String,
     /// Demo-Modus: erzeugt Beispiel-Deals ohne API-Zugriff.
@@ -71,54 +120,80 @@ pub struct Config {
     pub poll_interval_secs: u64,
     /// Überwachte Preistypen.
     pub price_types: Vec<PriceType>,
-    /// Mindest-Rabatt gegenüber dem 90-Tage-Durchschnitt in Prozent.
-    pub min_discount_pct: u32,
-    /// Preisgrenzen in Euro.
-    pub min_price_eur: f64,
-    pub max_price_eur: f64,
     /// Mindestbewertung in Sternen (0 = aus).
     pub min_rating_stars: f32,
     /// Nur melden, wenn aktueller Preis = niedrigster Preis der letzten 90 Tage.
     pub only_lowest_90: bool,
     /// Kategorien (Amazon-Browse-Node-IDs für amazon.de).
     pub categories: Vec<Category>,
-    /// Mindestens eines dieser Wörter muss im Titel vorkommen (leer = alle).
-    pub include_keywords: String,
-    /// Keines dieser Wörter darf im Titel vorkommen.
-    pub exclude_keywords: String,
-    /// Kandidaten vor der Benachrichtigung live bei Keepa nachprüfen
-    /// (frischer Preis direkt von Amazon, kostet zusätzliche Tokens).
+    /// Kandidaten vor der Benachrichtigung live bei Keepa nachprüfen.
     pub live_verify: bool,
-    /// Windows-Benachrichtigungen anzeigen.
-    pub notifications: bool,
-    /// Gleichen Artikel erst wieder melden, wenn er um so viele Prozent
-    /// günstiger ist als bei der letzten Meldung (innerhalb von 24 h).
-    pub renotify_drop_pct: u32,
-    /// Optionaler Amazon-Partner-Tag für Links (z. B. "meintag-21").
-    pub partner_tag: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            keepa_api_key: String::new(),
-            demo_mode: true,
-            poll_interval_secs: 180,
-            price_types: vec![PriceType::Amazon],
             min_discount_pct: 20,
             min_price_eur: 20.0,
             max_price_eur: 3000.0,
-            min_rating_stars: 0.0,
-            only_lowest_90: false,
-            categories: default_categories(),
             include_keywords: String::new(),
             exclude_keywords: "hülle, case für, schutzfolie, kabel, adapter".into(),
-            live_verify: true,
             notifications: true,
             renotify_drop_pct: 3,
             partner_tag: String::new(),
+
+            feeds_enabled: true,
+            feeds: default_feeds(),
+            feed_interval_secs: 300,
+            feeds_only_amazon: true,
+            feed_max_age_hours: 24,
+
+            amazon_enabled: true,
+            watch_interval_mins: 60,
+            amazon_min_gap_secs: 30,
+            watch_min_samples: 6,
+            verify_feed_deals: true,
+
+            keepa_enabled: false,
+            keepa_api_key: String::new(),
+            demo_mode: false,
+            poll_interval_secs: 180,
+            price_types: vec![PriceType::Amazon],
+            min_rating_stars: 0.0,
+            only_lowest_90: false,
+            categories: default_categories(),
+            live_verify: true,
         }
     }
+}
+
+/// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
+pub fn default_feeds() -> Vec<FeedSource> {
+    let mydealz = |slug: &str, name: &str, enabled: bool| FeedSource {
+        name: format!("mydealz · {name}"),
+        url: format!("https://www.mydealz.de/rss/gruppe/{slug}"),
+        enabled,
+    };
+    vec![
+        mydealz("hardware", "Hardware", true),
+        mydealz("grafikkarten", "Grafikkarten", true),
+        mydealz("prozessoren", "Prozessoren", true),
+        mydealz("mainboards", "Mainboards", true),
+        mydealz("arbeitsspeicher", "Arbeitsspeicher", true),
+        mydealz("ssd", "SSD", true),
+        mydealz("festplatten", "Festplatten", true),
+        mydealz("netzteile", "Netzteile", true),
+        mydealz("pc-zubehoer", "PC-Zubehör", true),
+        mydealz("computer", "Computer", true),
+        mydealz("elektronik", "Elektronik", false),
+        mydealz("gaming", "Gaming", false),
+        // Allgemeiner Deal-Blog: liefert überwiegend Nicht-PC-Deals.
+        FeedSource {
+            name: "DealDoktor (alle Kategorien)".into(),
+            url: "https://www.dealdoktor.de/feed/".into(),
+            enabled: false,
+        },
+    ]
 }
 
 /// Hauptkategorien von amazon.de. Hauptkategorien schließen bei Keepa
@@ -162,6 +237,11 @@ impl Config {
         std::fs::write(Self::path(), json)
     }
 
+    /// Keepa (echt oder Demo) ist aktiv.
+    pub fn keepa_active(&self) -> bool {
+        self.demo_mode || (self.keepa_enabled && !self.keepa_api_key.trim().is_empty())
+    }
+
     pub fn enabled_category_ids(&self) -> Vec<u64> {
         self.categories
             .iter()
@@ -188,6 +268,25 @@ impl Config {
             )
         }
     }
+
+    /// Prüft Titel gegen die Stichwortlisten.
+    pub fn title_matches(&self, title: &str) -> bool {
+        let lower = title.to_lowercase();
+        let include = self.include_words();
+        if !include.is_empty() && !include.iter().any(|w| lower.contains(w.as_str())) {
+            return false;
+        }
+        !self
+            .exclude_words()
+            .iter()
+            .any(|w| lower.contains(w.as_str()))
+    }
+
+    /// Liegt der Preis (Cent) im eingestellten Bereich?
+    pub fn price_in_range(&self, cents: i64) -> bool {
+        let eur = cents as f64 / 100.0;
+        eur >= self.min_price_eur && (self.max_price_eur <= 0.0 || eur <= self.max_price_eur)
+    }
 }
 
 fn split_words(s: &str) -> Vec<String> {
@@ -195,4 +294,19 @@ fn split_words(s: &str) -> Vec<String> {
         .map(|w| w.trim().to_lowercase())
         .filter(|w| !w.is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_files_still_load() {
+        // Konfiguration aus Version 0.1 (nur Keepa-Felder).
+        let old = r#"{"keepa_api_key":"abc","demo_mode":true,"poll_interval_secs":120}"#;
+        let cfg: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(cfg.keepa_api_key, "abc");
+        assert!(cfg.feeds_enabled);
+        assert!(!cfg.feeds.is_empty());
+    }
 }

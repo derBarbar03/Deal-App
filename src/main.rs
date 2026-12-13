@@ -1,10 +1,12 @@
 // Im Release-Build unter Windows kein Konsolenfenster öffnen.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod amazon;
 mod app;
 mod config;
 mod deals;
 mod demo;
+mod feeds;
 mod keepa;
 mod notifier;
 mod store;

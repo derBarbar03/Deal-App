@@ -3,19 +3,32 @@
 use crate::deals::{FoundDeal, eur};
 
 pub fn notify_deal(deal: &FoundDeal) {
-    let mut headline = format!(
-        "-{:.0} % · {} (Ø90 {})",
-        deal.discount_pct,
-        eur(deal.price),
-        eur(deal.avg90)
-    );
-    if deal.is_all_time_low {
-        headline.push_str(" · Allzeit-Tief");
-    } else if deal.is_lowest90 {
-        headline.push_str(" · Tiefstpreis 90 T.");
+    show(&headline(deal), &format!("{}\n{}", deal.title, deal.source));
+}
+
+/// Kurzfassung für die Toast-Überschrift, z. B. "-32 % · 149,99 € (Ø 219,00 €)".
+pub fn headline(deal: &FoundDeal) -> String {
+    let mut parts = Vec::new();
+    if deal.target_reached {
+        parts.push("Wunschpreis erreicht".to_string());
     }
-    let body = format!("{}\n{}", deal.title, deal.price_type.label());
-    show(&headline, &body);
+    if let Some(d) = deal.discount_pct
+        && d > 0.0
+    {
+        parts.push(format!("-{d:.0} %"));
+    }
+    match (deal.price, deal.reference) {
+        (Some(p), Some(r)) => parts.push(format!("{} statt {}", eur(p), eur(r))),
+        (Some(p), None) => parts.push(eur(p)),
+        _ => {}
+    }
+    if deal.is_all_time_low {
+        parts.push("Tiefstpreis".into());
+    }
+    if parts.is_empty() {
+        parts.push("Neuer Deal".into());
+    }
+    parts.join(" · ")
 }
 
 pub fn notify_summary(count: usize) {

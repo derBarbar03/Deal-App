@@ -1,42 +1,41 @@
 # Deal-App
 
-Windows-Desktop-App in Rust, die Amazon.de nach **deutlich reduzierten Elektronik-/PC-Artikeln** durchsucht und per Windows-Benachrichtigung meldet. Inspiriert von r/dropperdeals.
+Windows-Desktop-App in Rust, die **deutlich reduzierte PC-/Elektronik-Artikel bei Amazon.de** findet und per Windows-Benachrichtigung meldet. Inspiriert von r/dropperdeals.
 
-## Funktionen
+## Datenquellen
 
-- Regelmäßige Abfrage (Standard alle 3 Minuten) der Preisänderungen der letzten 24 h in *Computer & Zubehör* und *Elektronik & Foto*
-- **Deal-Kriterium:** aktueller Preis mindestens X % (Standard 20 %) unter dem **90-Tage-Durchschnitt**, nicht unter dem Amazon-Streichpreis
-- **Live-Nachprüfung:** Kandidaten werden vor der Meldung über Keepa frisch bei Amazon abgefragt (`update=0`). Erscheint der Preis nicht mehr, wird nichts gemeldet
-- Markierungen: Allzeit-Tief, Tiefstpreis 90 Tage, Blitzangebot, Warehouse-Zustand
-- Preistypen: Amazon (Verkauf durch Amazon), Neu (Marktplatz), Warehouse, Buy Box
-- Filter: Preisbereich, Mindestbewertung, Kategorien (Browse-Node-IDs), Stichwörter (ein-/ausschließen)
-- Duplikat-Schutz: ein Artikel wird innerhalb von 24 h nur erneut gemeldet, wenn er nochmals günstiger wird
-- Verlauf in SQLite, Links zu Amazon und zum Keepa-Preisverlauf
-- Demo-Modus ohne API-Key
+| Quelle | Kosten | Standard | Was sie liefert |
+|---|---|---|---|
+| **mydealz-Feeds** | kostenlos | an | Community-Deals aus den Gruppen Hardware, Grafikkarten, Prozessoren, Mainboards, RAM, SSD, Festplatten, Netzteile, PC-Zubehör, Computer. Viele Beiträge enthalten Keepa-Werte (Ø 90/180 Tage, Tiefstpreis), daraus berechnet die App den Rabatt |
+| **Amazon direkt** (experimentell) | kostenlos | an | Preise direkt von der Produktseite: für die **Merkliste** (eigener Preisverlauf, Wunschpreis) und zur **Nachprüfung** von Feed-Deals vor der Meldung |
+| Weitere RSS-Feeds | kostenlos | aus | Beliebige RSS-Feeds lassen sich hinzufügen (DealDoktor ist vorkonfiguriert, liefert aber überwiegend Nicht-PC-Deals) |
+| Keepa-API | ab ca. 49 €/Monat | aus | Kategorie-weite Preissturz-Erkennung mit vollständigem Preisverlauf |
 
-## Datenquelle: Keepa
+Nicht nutzbar (getestet): camelcamelcamel (Cloudflare-Sperre für Programme), r/dropperdeals (Subreddit existiert nicht mehr).
 
-Amazon bietet keine offizielle Schnittstelle, die Preisverläufe liefert oder Preisstürze über ganze Kategorien findet:
+### So arbeiten die Quellen zusammen
 
-| Option | Preis | Verlauf / "günstiger als normal" | Kategorie-weite Deal-Suche | Anmerkung |
-|---|---|---|---|---|
-| **Keepa API** (gewählt) | ab ca. 49 €/Monat | ✅ | ✅ (Deals-Endpunkt) | Live-Abruf bei Amazon per `update=0` möglich |
-| Amazon Creators API (Nachfolger der PA-API 5) | kostenlos | ❌ müsste selbst aufgebaut werden | ❌ nur Suche bzw. ASIN-Abfrage | Erfordert ein Amazon-Partnerkonto, vermutlich wie bei der PA-API mit qualifizierten Verkäufen. Strenge Abfragelimits |
-| Amazon-Seiten scrapen | – | ❌ | ❌ | Verstößt gegen die Amazon-AGB, Captchas, Sperren |
+1. Alle 5 Minuten werden die mydealz-Feeds gelesen. Übrig bleiben Beiträge, die bei **Amazon.de** angeboten werden, zu den Stichwörtern und Preisgrenzen passen und nicht älter als 24 h sind.
+2. Die ASIN ermittelt die App über den Weiterleitungslink des Beitrags. Gelesen wird dabei nur das Ziel der Weiterleitung, Amazon wird nicht aufgerufen.
+3. Mit ASIN wird der Preis **direkt auf amazon.de nachgeprüft**. Ist er gestiegen oder der Artikel nicht verfügbar, gibt es keine Meldung.
+4. Merklisten-Artikel werden etwa stündlich auf amazon.de abgerufen. Die App baut daraus einen eigenen Preisverlauf auf und meldet sich bei erreichtem Wunschpreis oder X % unter dem eigenen Durchschnitt.
+5. Ein Artikel wird innerhalb von 24 h quellenübergreifend nur einmal gemeldet, außer er wird nochmals günstiger.
 
-Der Code kapselt Keepa in `src/keepa.rs`. Eine weitere Quelle, etwa die Creators API für eine Merkliste, lässt sich später ergänzen.
+### Hinweis zu Amazon
 
-### Token-Verbrauch (Schätzung, nicht verifiziert)
+Laut Amazon-AGB sind automatisierte Abrufe nicht erlaubt. Bei zu vielen Abrufen zeigt Amazon eine Bot-Prüfung. Die App
+- ruft höchstens einmal alle 30 s eine Seite ab (einstellbar),
+- erkennt eine Bot-Prüfung und pausiert dann 30 Minuten bis 4 Stunden, ohne sie zu umgehen,
+- meldet Feed-Deals während einer Pause ungeprüft, damit nichts verloren geht.
 
-- Deals-Abfrage: ca. 5 Tokens pro Preistyp und Durchlauf
-- Nachprüfung: ca. 1 Token pro Kandidat, live ggf. 1 weiterer
+Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist nicht getestet. Aus Rechenzentren (z. B. Cloud-Servern) wird sofort blockiert. Die Amazon-Quelle lässt sich in den Einstellungen ausschalten. Die Feeds funktionieren unabhängig davon.
 
-Mit dem kleinsten Keepa-Plan (20 Tokens/Minute = 1.200/Stunde) reicht das für 1-Minuten-Intervalle mit mehreren Preistypen. Den aktuellen Token-Stand zeigt die Kopfzeile der App.
+## Bedienung
 
-## Einrichtung
-
-1. Keepa-API-Abo abschließen und Key kopieren: https://keepa.com/#!api
-2. App starten → **Einstellungen** → API-Key eintragen → *Demo-Modus* ausschalten → **Speichern**
+- **Deals**: alle gemeldeten Deals mit Preis, Rabatt, Vergleichspreis, Quelle und Badges (Tiefstpreis, Wunschpreis, auf Amazon geprüft …). Buttons: Beitrag öffnen, bei Amazon öffnen, Keepa-Preisverlauf, auf die Merkliste setzen
+- **Merkliste**: Amazon-Link oder ASIN einfügen, optional Wunschpreis. Zeigt aktuellen Preis, eigenen Ø, Tief-/Höchstwert und ein Verlaufsdiagramm
+- **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Amazon-Abfrage, Keepa (optional), Benachrichtigungen
+- **Protokoll**: was bei jeder Abfrage gefunden bzw. warum etwas verworfen wurde
 
 Daten (Einstellungen + `deals.db`) liegen unter `%APPDATA%\DealApp\data`.
 
@@ -50,14 +49,14 @@ cargo run --release
 
 Die fertige Datei liegt unter `target\release\deal-app.exe`. Jeder Push baut außerdem über GitHub Actions eine Windows-Exe (Artefakt `deal-app-windows`).
 
-Cross-Build von Linux aus:
+Tests (der Live-Test ruft die echten Feeds ab):
 
 ```bash
-rustup target add x86_64-pc-windows-gnu
+cargo test
 ```
 
 ```bash
-cargo build --release --target x86_64-pc-windows-gnu
+cargo test live_feeds -- --ignored --nocapture
 ```
 
 ## Aufbau
@@ -65,19 +64,20 @@ cargo build --release --target x86_64-pc-windows-gnu
 | Datei | Inhalt |
 |---|---|
 | `src/main.rs` | Start, Fenster |
-| `src/app.rs` | Oberfläche (egui): Deal-Liste, Einstellungen, Protokoll |
-| `src/worker.rs` | Hintergrund-Thread: Abfrage → Filter → Nachprüfung → Speichern → Benachrichtigen |
-| `src/keepa.rs` | Keepa-API-Client (`/deal`, `/product`, `/token`) |
-| `src/deals.rs` | Deal-Bewertung (Rabatt ggü. Ø 90 Tage, Filter) |
-| `src/store.rs` | SQLite-Verlauf und Duplikat-Erkennung |
+| `src/app.rs` | Oberfläche (egui): Deals, Merkliste, Einstellungen, Protokoll |
+| `src/worker.rs` | Hintergrund-Thread mit eigenem Zeitplan je Quelle, Nachprüfung, Duplikat-Schutz, Benachrichtigung |
+| `src/feeds.rs` | RSS-Feeds lesen, Händler/Preis/Keepa-Werte auswerten, ASIN über mydealz-Weiterleitung ermitteln |
+| `src/amazon.rs` | amazon.de-Produktseite auslesen (Preis, Verfügbarkeit, Verkäufer), Bot-Prüfung erkennen |
+| `src/keepa.rs` | Keepa-API-Client (optional) |
+| `src/deals.rs` | Deal-Modell, Rabattberechnung, Preis-Parsing |
+| `src/store.rs` | SQLite: gemeldete Deals, Merkliste, eigener Preisverlauf |
 | `src/notifier.rs` | Windows-Toast-Benachrichtigungen |
 | `src/config.rs` | Einstellungen (JSON) |
-| `src/demo.rs` | Beispieldaten für den Demo-Modus |
+| `src/demo.rs` | Beispieldaten für den Keepa-Demo-Modus |
 
 ## Ideen für die nächsten Schritte
 
 - Tray-Icon + Autostart, damit die App unsichtbar im Hintergrund läuft
 - Klick auf Benachrichtigung öffnet direkt das Angebot
-- Merkliste: bestimmte ASINs mit Wunschpreis überwachen
+- Feed-Deals automatisch auf die Merkliste übernehmen, um weitere Preisstürze zu erkennen
 - Zusätzliche Kanäle (Discord-Webhook, Telegram)
-- Preisverlaufs-Diagramm in der App

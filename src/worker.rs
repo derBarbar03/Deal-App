@@ -1,25 +1,46 @@
-//! Hintergrund-Thread: fragt regelmäßig Keepa ab, filtert, prüft live nach,
-//! speichert und benachrichtigt. Kommuniziert mit der UI über Kanäle.
+//! Hintergrund-Thread: fragt die Quellen nach eigenen Zeitplänen ab, filtert,
+//! prüft nach, speichert und benachrichtigt. Kommuniziert mit der UI über Kanäle.
+//!
+//! * Feeds (kostenlos): alle `feed_interval_secs`.
+//! * Amazon (kostenlos): höchstens ein Abruf pro `amazon_min_gap_secs` –
+//!   zuerst Nachprüfungen von Feed-Deals, dann fällige Merklisten-Artikel.
+//! * Keepa (optional, kostenpflichtig): alle `poll_interval_secs`.
 
+use crate::amazon::{AmazonClient, AmazonError, extract_asin};
 use crate::config::Config;
-use crate::deals::{self, FoundDeal, Reject};
+use crate::deals::{self, FoundDeal, Reject, SourceKind};
+use crate::feeds::{self, FeedClient};
 use crate::keepa::{DOMAIN_DE, DealQuery, KeepaClient, KeepaDeal, KeepaError, TokenStatus};
-use crate::store::Store;
+use crate::store::{Store, WatchItem};
 use crate::{demo, notifier};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-/// Max. Anzahl einzelner Toasts pro Abfrage; der Rest wird zusammengefasst.
+/// Max. Anzahl einzelner Toasts pro Durchlauf; der Rest wird zusammengefasst.
 const MAX_SINGLE_TOASTS: usize = 3;
 /// Zeitraum, in dem ein Artikel nicht erneut gemeldet wird (außer bei weiterem Preissturz).
 const DEDUPE_WINDOW_SECS: i64 = 24 * 3600;
+/// Pause nach einer Bot-Abfrage von Amazon (verdoppelt sich bis zum Maximum).
+const AMAZON_PAUSE_MIN: Duration = Duration::from_secs(30 * 60);
+const AMAZON_PAUSE_MAX: Duration = Duration::from_secs(4 * 3600);
+/// Mindestzeitraum der eigenen Messungen, bevor deren Durchschnitt zählt.
+const WATCH_MIN_SPAN_SECS: i64 = 12 * 3600;
 
 pub enum Command {
     UpdateConfig(Config),
     PollNow,
     ClearHistory,
+    AddWatch {
+        input: String,
+        target: Option<i64>,
+        title: Option<String>,
+    },
+    RemoveWatch(String),
+    SetTarget(String, Option<i64>),
+    CheckWatch(String),
+    LoadPriceHistory(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,14 +50,31 @@ pub enum Level {
     Error,
 }
 
+/// Zustand der Amazon-Abfragen für die Statusanzeige.
+#[derive(Debug, Clone, Default)]
+pub struct AmazonState {
+    /// Unix-Sekunden, bis wann pausiert wird (nach Bot-Abfrage).
+    pub paused_until: Option<i64>,
+    /// Offene Nachprüfungen von Feed-Deals.
+    pub queue: usize,
+    /// Unix-Sekunden des letzten erfolgreichen Abrufs.
+    pub last_ok: Option<i64>,
+}
+
 pub enum Event {
     /// Gespeicherte Deals beim Start.
     History(Vec<(i64, FoundDeal)>),
     /// Neu gefundene Deals (Fundzeitpunkt, Deal).
     NewDeals(Vec<(i64, FoundDeal)>),
     Tokens(TokenStatus),
-    Polling(bool),
-    NextPoll(Instant),
+    Busy(bool),
+    Schedule {
+        feeds: Option<Instant>,
+        keepa: Option<Instant>,
+    },
+    Amazon(AmazonState),
+    Watchlist(Vec<WatchItem>),
+    PriceHistory(String, Vec<(i64, i64)>),
     Log(Level, String),
 }
 
@@ -79,83 +117,560 @@ impl Emitter {
     }
 }
 
+fn unix_now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 struct Worker {
     cfg: Config,
     store: Store,
     out: Emitter,
-    client: Option<KeepaClient>,
+    keepa: Option<KeepaClient>,
     tokens: Option<TokenStatus>,
+    feed_client: FeedClient,
+    amazon: AmazonClient,
+    keepa_next: Instant,
+    feeds_next: Instant,
+    amazon_next: Instant,
+    amazon_last_request: Option<Instant>,
+    amazon_backoff: Duration,
+    amazon_paused_until: Option<(Instant, i64)>,
+    amazon_last_ok: Option<i64>,
+    verify_queue: VecDeque<FoundDeal>,
+    /// Bereits aufgelöste ASINs von Feed-Beiträgen (Schlüssel → ASIN).
+    asin_cache: HashMap<String, Option<String>>,
 }
 
 impl Worker {
     fn new(cfg: Config, store: Store, out: Emitter) -> Self {
+        let now = Instant::now();
         Self {
             cfg,
             store,
             out,
-            client: None,
+            keepa: None,
             tokens: None,
+            feed_client: FeedClient::default(),
+            amazon: AmazonClient::default(),
+            keepa_next: now + Duration::from_secs(2),
+            feeds_next: now + Duration::from_secs(1),
+            amazon_next: now + Duration::from_secs(5),
+            amazon_last_request: None,
+            amazon_backoff: Duration::ZERO,
+            amazon_paused_until: None,
+            amazon_last_ok: None,
+            verify_queue: VecDeque::new(),
+            asin_cache: HashMap::new(),
         }
     }
 
     fn run(mut self, rx: Receiver<Command>) {
-        match self.store.recent(300) {
+        match self.store.recent(500) {
             Ok(h) => self.out.send(Event::History(h)),
             Err(e) => self
                 .out
                 .log(Level::Error, format!("Verlauf nicht lesbar: {e}")),
         }
-        self.rebuild_client();
+        self.emit_watchlist();
+        self.rebuild_keepa();
         self.refresh_tokens();
+        self.emit_schedule();
 
-        let mut next = Instant::now() + Duration::from_secs(2);
-        self.out.send(Event::NextPoll(next));
         loop {
-            let wait = next.saturating_duration_since(Instant::now());
+            let wait = self.next_wake().saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
-                Ok(Command::UpdateConfig(c)) => {
-                    let key_changed = c.keepa_api_key != self.cfg.keepa_api_key;
-                    let mode_changed = c.demo_mode != self.cfg.demo_mode;
-                    self.cfg = c;
-                    if key_changed {
-                        self.rebuild_client();
-                        self.refresh_tokens();
-                    }
-                    if key_changed || mode_changed {
-                        next = Instant::now();
-                    }
-                }
-                Ok(Command::PollNow) => next = Instant::now(),
-                Ok(Command::ClearHistory) => match self.store.clear() {
-                    Ok(()) => self.out.log(Level::Info, "Verlauf gelöscht"),
-                    Err(e) => self
-                        .out
-                        .log(Level::Error, format!("Löschen fehlgeschlagen: {e}")),
-                },
+                Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if Instant::now() >= next {
-                self.out.send(Event::Polling(true));
-                let delay = self.poll();
-                self.out.send(Event::Polling(false));
-                next = Instant::now() + delay;
-                self.out.send(Event::NextPoll(next));
+            self.run_due();
+        }
+    }
+
+    fn next_wake(&self) -> Instant {
+        let mut next = Instant::now() + Duration::from_secs(60);
+        if self.cfg.keepa_active() {
+            next = next.min(self.keepa_next);
+        }
+        if self.cfg.feeds_enabled {
+            next = next.min(self.feeds_next);
+        }
+        if self.cfg.amazon_enabled {
+            next = next.min(self.amazon_next);
+        }
+        next
+    }
+
+    fn handle(&mut self, cmd: Command) {
+        let now = unix_now();
+        match cmd {
+            Command::UpdateConfig(c) => {
+                let key_changed = c.keepa_api_key != self.cfg.keepa_api_key;
+                let keepa_toggled = c.keepa_active() != self.cfg.keepa_active();
+                let feeds_changed = c.feeds != self.cfg.feeds || c.feeds_enabled != self.cfg.feeds_enabled;
+                self.cfg = c;
+                if key_changed {
+                    self.rebuild_keepa();
+                    self.refresh_tokens();
+                }
+                if key_changed || keepa_toggled {
+                    self.keepa_next = Instant::now();
+                }
+                if feeds_changed {
+                    self.feeds_next = Instant::now();
+                }
+                if !self.cfg.amazon_enabled || !self.cfg.verify_feed_deals {
+                    self.flush_verify_queue("Amazon-Nachprüfung ausgeschaltet");
+                }
+            }
+            Command::PollNow => {
+                self.keepa_next = Instant::now();
+                self.feeds_next = Instant::now();
+                // Eine manuelle Prüfung hebt eine Amazon-Pause nicht auf.
+                self.amazon_next = self.amazon_earliest();
+            }
+            Command::ClearHistory => match self.store.clear() {
+                Ok(()) => self.out.log(Level::Info, "Verlauf gelöscht"),
+                Err(e) => self.out.log(Level::Error, format!("Löschen fehlgeschlagen: {e}")),
+            },
+            Command::AddWatch { input, target, title } => match extract_asin(&input) {
+                Some(asin) => {
+                    match self.store.add_watch(&asin, target, title.as_deref(), now) {
+                        Ok(true) => self.out.log(Level::Info, format!("{asin} zur Merkliste hinzugefügt")),
+                        Ok(false) => self.out.log(Level::Info, format!("{asin} ist schon auf der Merkliste")),
+                        Err(e) => self.out.log(Level::Error, format!("Merkliste: {e}")),
+                    }
+                    self.amazon_next = self.amazon_earliest();
+                    self.emit_watchlist();
+                }
+                None => self.out.log(
+                    Level::Warn,
+                    format!("Keine ASIN erkannt in \"{input}\" – Amazon-Produktlink oder 10-stellige ASIN eingeben"),
+                ),
+            },
+            Command::RemoveWatch(asin) => {
+                if let Err(e) = self.store.remove_watch(&asin) {
+                    self.out.log(Level::Error, format!("Merkliste: {e}"));
+                }
+                self.emit_watchlist();
+            }
+            Command::SetTarget(asin, target) => {
+                if let Err(e) = self.store.set_target(&asin, target) {
+                    self.out.log(Level::Error, format!("Merkliste: {e}"));
+                }
+                self.emit_watchlist();
+            }
+            Command::CheckWatch(asin) => {
+                let _ = self.store.mark_due(&asin);
+                self.amazon_next = self.amazon_earliest();
+                self.emit_watchlist();
+            }
+            Command::LoadPriceHistory(asin) => {
+                let h = self.store.history(&asin, now).unwrap_or_default();
+                self.out.send(Event::PriceHistory(asin, h));
+            }
+        }
+        self.emit_schedule();
+    }
+
+    fn run_due(&mut self) {
+        let now = Instant::now();
+        if self.cfg.feeds_enabled && now >= self.feeds_next {
+            self.out.send(Event::Busy(true));
+            self.poll_feeds();
+            self.out.send(Event::Busy(false));
+            self.feeds_next =
+                Instant::now() + Duration::from_secs(self.cfg.feed_interval_secs.max(60));
+            self.emit_schedule();
+        }
+        if self.cfg.keepa_active() && now >= self.keepa_next {
+            self.out.send(Event::Busy(true));
+            let delay = self.poll_keepa();
+            self.out.send(Event::Busy(false));
+            self.keepa_next = Instant::now() + delay;
+            self.emit_schedule();
+        }
+        if self.cfg.amazon_enabled && now >= self.amazon_next {
+            self.amazon_tick();
+            self.amazon_next = self
+                .amazon_earliest()
+                .max(Instant::now() + Duration::from_secs(5));
+            self.emit_amazon();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Gemeinsame Meldelogik
+    // -----------------------------------------------------------------------
+
+    /// Speichern, benachrichtigen und an die UI senden.
+    fn report(&mut self, mut deals: Vec<FoundDeal>) {
+        if deals.is_empty() {
+            return;
+        }
+        deals.sort_by(|a, b| {
+            b.discount_pct
+                .unwrap_or(0.0)
+                .total_cmp(&a.discount_pct.unwrap_or(0.0))
+        });
+        let now = unix_now();
+        for d in &deals {
+            if let Err(e) = self.store.insert(d, now) {
+                self.out
+                    .log(Level::Error, format!("Speichern fehlgeschlagen: {e}"));
+            }
+        }
+        if self.cfg.notifications {
+            for d in deals.iter().take(MAX_SINGLE_TOASTS) {
+                notifier::notify_deal(d);
+            }
+            if deals.len() > MAX_SINGLE_TOASTS {
+                notifier::notify_summary(deals.len());
+            }
+        }
+        self.out.send(Event::NewDeals(
+            deals.into_iter().map(|d| (now, d)).collect(),
+        ));
+    }
+
+    /// Wurde dieser Artikel in den letzten 24 h schon zu einem ähnlichen Preis gemeldet?
+    fn is_new(&self, d: &FoundDeal) -> bool {
+        let since = unix_now() - DEDUPE_WINDOW_SECS;
+        let factor = 1.0 - self.cfg.renotify_drop_pct as f64 / 100.0;
+        let cheaper_than = |prev: i64| match d.price {
+            Some(p) => (p as f64) < prev as f64 * factor,
+            None => false,
+        };
+        if let Ok(Some(prev)) = self.store.lowest_reported_since(d, since)
+            && !cheaper_than(prev)
+        {
+            return false;
+        }
+        if !d.asin.is_empty()
+            && let Ok(Some(prev)) = self.store.lowest_asin_reported_since(&d.asin, since)
+            && !cheaper_than(prev)
+        {
+            return false;
+        }
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Feeds
+    // -----------------------------------------------------------------------
+
+    fn poll_feeds(&mut self) {
+        let feeds: Vec<_> = self
+            .cfg
+            .feeds
+            .iter()
+            .filter(|f| f.enabled)
+            .cloned()
+            .collect();
+        if feeds.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        let mut seen_keys: HashSet<String> =
+            self.verify_queue.iter().map(|d| d.key.clone()).collect();
+        let mut rejects: HashMap<Reject, usize> = HashMap::new();
+        let mut candidates = Vec::new();
+        let (mut total, mut failed) = (0, 0);
+
+        for (i, feed) in feeds.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            let entries = match self.feed_client.fetch(&feed.url) {
+                Ok(e) => e,
+                Err(e) => {
+                    failed += 1;
+                    self.out.log(Level::Warn, format!("{}: {e}", feed.name));
+                    continue;
+                }
+            };
+            total += entries.len();
+            for entry in &entries {
+                let key = format!("feed:{}", entry.guid);
+                if seen_keys.contains(&key) || self.store.key_known(&key).unwrap_or(false) {
+                    continue;
+                }
+                match feeds::to_deal(entry, &feed.name, &self.cfg, now) {
+                    Ok(mut d) => {
+                        seen_keys.insert(key);
+                        if d.asin.is_empty() && d.merchant.as_deref() == Some("Amazon") {
+                            d.asin = self.resolve_asin(&d).unwrap_or_default();
+                        }
+                        if self.is_new(&d) {
+                            candidates.push(d);
+                        }
+                    }
+                    Err(r) => *rejects.entry(r).or_default() += 1,
+                }
+            }
+        }
+
+        let verify = self.cfg.amazon_enabled && self.cfg.verify_feed_deals && !self.amazon_paused();
+        let (to_verify, ready): (Vec<_>, Vec<_>) = candidates
+            .into_iter()
+            .partition(|d| verify && !d.asin.is_empty());
+        let queued = to_verify.len();
+        self.verify_queue.extend(to_verify);
+
+        self.out.log(
+            Level::Info,
+            format!(
+                "Feeds: {total} Beiträge aus {} Feeds{}, {} neue Deals{}{}",
+                feeds.len() - failed,
+                if failed > 0 {
+                    format!(" ({failed} fehlgeschlagen)")
+                } else {
+                    String::new()
+                },
+                ready.len(),
+                if queued > 0 {
+                    format!(", {queued} warten auf Amazon-Nachprüfung")
+                } else {
+                    String::new()
+                },
+                format_rejects(&rejects)
+            ),
+        );
+        self.report(ready);
+        if queued > 0 {
+            self.amazon_next = self.amazon_earliest();
+            self.emit_amazon();
+        }
+    }
+
+    /// ASIN eines Feed-Beitrags über den mydealz-Weiterleitungslink ermitteln.
+    fn resolve_asin(&mut self, d: &FoundDeal) -> Option<String> {
+        if let Some(cached) = self.asin_cache.get(&d.key) {
+            return cached.clone();
+        }
+        let asin = d.url.as_deref().and_then(|u| {
+            feeds::mydealz_thread_id(u)?;
+            std::thread::sleep(Duration::from_millis(300));
+            self.feed_client.resolve_mydealz_asin(u)
+        });
+        if self.asin_cache.len() > 5000 {
+            self.asin_cache.clear();
+        }
+        self.asin_cache.insert(d.key.clone(), asin.clone());
+        asin
+    }
+
+    // -----------------------------------------------------------------------
+    // Amazon (Merkliste + Nachprüfung)
+    // -----------------------------------------------------------------------
+
+    fn amazon_paused(&self) -> bool {
+        self.amazon_paused_until
+            .is_some_and(|(until, _)| Instant::now() < until)
+    }
+
+    /// Frühester erlaubter Zeitpunkt für den nächsten Amazon-Abruf.
+    fn amazon_earliest(&self) -> Instant {
+        let gap = Duration::from_secs(self.cfg.amazon_min_gap_secs.max(10) as u64);
+        let mut t = self
+            .amazon_last_request
+            .map(|l| l + gap)
+            .unwrap_or_else(Instant::now);
+        if let Some((until, _)) = self.amazon_paused_until {
+            t = t.max(until);
+        }
+        t
+    }
+
+    fn amazon_tick(&mut self) {
+        if self.amazon_paused() {
+            return;
+        }
+        if self.amazon_paused_until.take().is_some() {
+            self.out
+                .log(Level::Info, "Amazon-Pause beendet, versuche es erneut");
+        }
+        if let Some(d) = self.verify_queue.pop_front() {
+            self.verify_feed_deal(d);
+            return;
+        }
+        let interval = self.cfg.watch_interval_mins.max(5) as i64 * 60;
+        if let Ok(Some(asin)) = self.store.next_due(unix_now(), interval) {
+            self.check_watch(&asin);
+        }
+    }
+
+    fn amazon_fetch(&mut self, asin: &str) -> Result<crate::amazon::AmazonPage, AmazonError> {
+        self.amazon_last_request = Some(Instant::now());
+        let res = self.amazon.fetch(asin);
+        match &res {
+            Ok(_) => {
+                self.amazon_backoff = Duration::ZERO;
+                self.amazon_last_ok = Some(unix_now());
+            }
+            Err(AmazonError::Blocked) => {
+                self.amazon_backoff = (self.amazon_backoff * 2)
+                    .max(AMAZON_PAUSE_MIN)
+                    .min(AMAZON_PAUSE_MAX);
+                let mins = self.amazon_backoff.as_secs() / 60;
+                self.amazon_paused_until = Some((
+                    Instant::now() + self.amazon_backoff,
+                    unix_now() + self.amazon_backoff.as_secs() as i64,
+                ));
+                self.out.log(
+                    Level::Warn,
+                    format!(
+                        "Amazon verlangt eine Bot-Prüfung – Amazon-Abfragen pausieren {mins} Min."
+                    ),
+                );
+                self.flush_verify_queue("Amazon pausiert");
+            }
+            Err(_) => {}
+        }
+        res
+    }
+
+    /// Wartende Feed-Deals ungeprüft melden.
+    fn flush_verify_queue(&mut self, reason: &str) {
+        if self.verify_queue.is_empty() {
+            return;
+        }
+        let pending: Vec<_> = self.verify_queue.drain(..).collect();
+        self.out.log(
+            Level::Info,
+            format!(
+                "{reason}: {} Deals werden ungeprüft gemeldet",
+                pending.len()
+            ),
+        );
+        self.report(pending);
+    }
+
+    fn verify_feed_deal(&mut self, mut d: FoundDeal) {
+        let asin = d.asin.clone();
+        match self.amazon_fetch(&asin) {
+            Ok(page) => {
+                let feed_price = d.price;
+                match page.price {
+                    None => {
+                        self.out.log(
+                            Level::Info,
+                            format!("Verworfen (bei Amazon nicht verfügbar): {}", d.title),
+                        );
+                        return;
+                    }
+                    Some(p) => {
+                        if let Some(fp) = feed_price
+                            && p as f64 > fp as f64 * 1.03
+                        {
+                            self.out.log(
+                                Level::Info,
+                                format!(
+                                    "Verworfen (Amazon-Preis jetzt {} statt {}): {}",
+                                    deals::eur(p),
+                                    deals::eur(fp),
+                                    d.title
+                                ),
+                            );
+                            return;
+                        }
+                        d.price = Some(p);
+                    }
+                }
+                d.verified_live = true;
+                d.seller = page.seller.clone();
+                if d.image_url.is_none() {
+                    d.image_url = page.image.clone();
+                }
+                d.recompute_discount();
+                d.seen_at = unix_now();
+                self.report(vec![d]);
+            }
+            // Bei Fehlern lieber ungeprüft melden als einen Deal verpassen.
+            Err(e) => {
+                if e != AmazonError::Blocked {
+                    self.out
+                        .log(Level::Warn, format!("Nachprüfung {asin}: {e}"));
+                }
+                self.report(vec![d]);
             }
         }
     }
 
-    fn rebuild_client(&mut self) {
+    fn check_watch(&mut self, asin: &str) {
+        let now = unix_now();
+        let target = self
+            .store
+            .watchlist(now)
+            .ok()
+            .and_then(|l| l.into_iter().find(|w| w.asin == asin))
+            .and_then(|w| w.target);
+        match self.amazon_fetch(asin) {
+            Ok(page) => {
+                let before = self.store.stats(asin, now, now).unwrap_or_default();
+                let _ = self.store.record_check(
+                    asin,
+                    now,
+                    page.title.as_deref(),
+                    page.image.as_deref(),
+                    page.seller.as_deref(),
+                    page.price,
+                );
+                if let Some(p) = page.price {
+                    let mut d = FoundDeal::new(SourceKind::Watchlist, "Merkliste", asin);
+                    d.asin = asin.to_string();
+                    d.title = page.title.clone().unwrap_or_else(|| asin.to_string());
+                    d.url = Some(self.cfg.product_url(asin));
+                    d.price = Some(p);
+                    d.seller = page.seller.clone();
+                    d.merchant = page.seller.clone();
+                    d.image_url = page.image.clone();
+                    d.seen_at = now;
+                    d.verified_live = true;
+                    d.target_reached = target.is_some_and(|t| p <= t);
+                    let enough_history = before.samples >= self.cfg.watch_min_samples
+                        && before.span_secs >= WATCH_MIN_SPAN_SECS;
+                    if enough_history {
+                        d.reference = before.avg;
+                        d.reference_label =
+                            format!("Ø eigene Messungen ({} Werte)", before.samples);
+                        d.all_time_min = before.min;
+                        d.is_all_time_low = before.min.is_some_and(|m| p < m);
+                        d.recompute_discount();
+                    }
+                    let big_drop = d
+                        .discount_pct
+                        .is_some_and(|x| x >= self.cfg.min_discount_pct as f64);
+                    if (d.target_reached || big_drop) && self.is_new(&d) {
+                        self.report(vec![d]);
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = self.store.record_error(asin, now, &e.to_string());
+                if e != AmazonError::Blocked {
+                    self.out.log(Level::Warn, format!("Merkliste {asin}: {e}"));
+                }
+            }
+        }
+        self.emit_watchlist();
+    }
+
+    // -----------------------------------------------------------------------
+    // Keepa (optional)
+    // -----------------------------------------------------------------------
+
+    fn rebuild_keepa(&mut self) {
         let key = self.cfg.keepa_api_key.trim();
-        self.client = (!key.is_empty()).then(|| KeepaClient::new(key));
+        self.keepa = (!key.is_empty()).then(|| KeepaClient::new(key));
         self.tokens = None;
     }
 
     fn refresh_tokens(&mut self) {
-        if self.cfg.demo_mode {
+        if self.cfg.demo_mode || !self.cfg.keepa_enabled {
             return;
         }
-        if let Some(client) = &self.client {
+        if let Some(client) = &self.keepa {
             match client.token_status() {
                 Ok(t) => self.set_tokens(t),
                 Err(e) => self.out.log(Level::Error, e.to_string()),
@@ -168,18 +683,15 @@ impl Worker {
         self.out.send(Event::Tokens(t));
     }
 
-    /// Ein Abfragedurchlauf. Gibt die Wartezeit bis zum nächsten zurück.
-    fn poll(&mut self) -> Duration {
+    /// Ein Keepa-Durchlauf. Gibt die Wartezeit bis zum nächsten zurück.
+    fn poll_keepa(&mut self) -> Duration {
         let interval = Duration::from_secs(self.cfg.poll_interval_secs.max(30));
         if self.cfg.price_types.is_empty() {
-            self.out.log(Level::Warn, "Kein Preistyp ausgewählt");
+            self.out.log(Level::Warn, "Keepa: kein Preistyp ausgewählt");
             return interval;
         }
-        if !self.cfg.demo_mode && self.client.is_none() {
-            self.out.log(
-                Level::Warn,
-                "Kein Keepa-API-Key hinterlegt – Einstellungen öffnen oder Demo-Modus aktivieren",
-            );
+        let demo = self.cfg.demo_mode;
+        if !demo && self.keepa.is_none() {
             return interval;
         }
 
@@ -188,10 +700,10 @@ impl Worker {
         let mut raw_total = 0;
 
         for pt in self.cfg.price_types.clone() {
-            let raw = if self.cfg.demo_mode {
+            let raw = if demo {
                 demo::generate(pt.keepa_index())
             } else {
-                match self.fetch_deals(pt.keepa_index()) {
+                match self.fetch_keepa_deals(pt.keepa_index()) {
                     Ok(d) => d,
                     Err(KeepaError::NotEnoughTokens { refill_in_ms }) => {
                         self.out.log(
@@ -210,7 +722,11 @@ impl Worker {
             for d in &raw {
                 match deals::evaluate(d, pt, &self.cfg) {
                     Ok(mut fd) => {
-                        fd.demo = self.cfg.demo_mode;
+                        fd.demo = demo;
+                        if demo {
+                            fd.source = "Demo".into();
+                            fd.url = None;
+                        }
                         if self.is_new(&fd) {
                             candidates.push(fd);
                         }
@@ -220,47 +736,25 @@ impl Worker {
             }
         }
 
-        if !self.cfg.demo_mode && !candidates.is_empty() {
-            candidates = self.verify(candidates, &mut rejects);
-            // Nach der Prüfung kann sich der Preis geändert haben -> erneut auf Duplikate prüfen.
+        if !demo && !candidates.is_empty() {
+            candidates = self.verify_keepa(candidates, &mut rejects);
             candidates.retain(|d| self.is_new(d));
-        }
-
-        candidates.sort_by(|a, b| b.discount_pct.total_cmp(&a.discount_pct));
-        let now = chrono::Utc::now().timestamp();
-        for d in &candidates {
-            if let Err(e) = self.store.insert(d, now) {
-                self.out
-                    .log(Level::Error, format!("Speichern fehlgeschlagen: {e}"));
-            }
         }
 
         self.out.log(
             Level::Info,
             format!(
-                "Abfrage: {raw_total} Preisänderungen, {} neue Deals{}",
+                "{}: {raw_total} Preisänderungen, {} neue Deals{}",
+                if demo { "Demo" } else { "Keepa" },
                 candidates.len(),
                 format_rejects(&rejects)
             ),
         );
-
-        if self.cfg.notifications && !candidates.is_empty() {
-            for d in candidates.iter().take(MAX_SINGLE_TOASTS) {
-                notifier::notify_deal(d);
-            }
-            if candidates.len() > MAX_SINGLE_TOASTS {
-                notifier::notify_summary(candidates.len());
-            }
-        }
-        if !candidates.is_empty() {
-            self.out.send(Event::NewDeals(
-                candidates.into_iter().map(|d| (now, d)).collect(),
-            ));
-        }
+        self.report(candidates);
         interval
     }
 
-    fn fetch_deals(&mut self, price_type_index: usize) -> Result<Vec<KeepaDeal>, KeepaError> {
+    fn fetch_keepa_deals(&mut self, price_type_index: usize) -> Result<Vec<KeepaDeal>, KeepaError> {
         let cfg = &self.cfg;
         let query = DealQuery {
             page: 0,
@@ -295,15 +789,15 @@ impl Worker {
             sort_type: 1,
             title_search: None,
         };
-        let client = self.client.as_ref().expect("Client vorhanden");
+        let client = self.keepa.as_ref().expect("Client vorhanden");
         let (deals, tokens) = client.deals(&query)?;
         self.set_tokens(tokens);
         Ok(deals)
     }
 
-    /// Kandidaten mit Produktdaten abgleichen. Bei aktivierter Live-Prüfung
+    /// Kandidaten mit Keepa-Produktdaten abgleichen. Bei aktivierter Live-Prüfung
     /// holt Keepa den Preis unmittelbar von Amazon (`update=0`).
-    fn verify(
+    fn verify_keepa(
         &mut self,
         candidates: Vec<FoundDeal>,
         rejects: &mut HashMap<Reject, usize>,
@@ -324,14 +818,12 @@ impl Worker {
         if tokens_left < needed {
             self.out.log(
                 Level::Warn,
-                format!(
-                    "Zu wenig Tokens für Nachprüfung ({tokens_left} < {needed}) – Deals ungeprüft gemeldet"
-                ),
+                format!("Zu wenig Tokens für Nachprüfung ({tokens_left} < {needed}) – Deals ungeprüft gemeldet"),
             );
             return candidates;
         }
 
-        let client = self.client.as_ref().expect("Client vorhanden");
+        let client = self.keepa.as_ref().expect("Client vorhanden");
         let (products, tokens) = match client.products(&asins, live_wanted) {
             Ok(r) => r,
             Err(e) => {
@@ -360,19 +852,34 @@ impl Worker {
             .collect()
     }
 
-    /// Wurde dieser Artikel in den letzten 24 h schon zu einem ähnlichen Preis gemeldet?
-    fn is_new(&self, d: &FoundDeal) -> bool {
-        let since = chrono::Utc::now().timestamp() - DEDUPE_WINDOW_SECS;
-        match self
-            .store
-            .lowest_reported_since(&d.asin, d.price_type, since)
-        {
-            Ok(Some(prev)) => {
-                let threshold = prev as f64 * (1.0 - self.cfg.renotify_drop_pct as f64 / 100.0);
-                (d.price as f64) < threshold
-            }
-            _ => true,
+    // -----------------------------------------------------------------------
+    // Statusmeldungen an die UI
+    // -----------------------------------------------------------------------
+
+    fn emit_watchlist(&self) {
+        match self.store.watchlist(unix_now()) {
+            Ok(l) => self.out.send(Event::Watchlist(l)),
+            Err(e) => self.out.log(Level::Error, format!("Merkliste: {e}")),
         }
+    }
+
+    fn emit_schedule(&self) {
+        self.out.send(Event::Schedule {
+            feeds: self.cfg.feeds_enabled.then_some(self.feeds_next),
+            keepa: self.cfg.keepa_active().then_some(self.keepa_next),
+        });
+        self.emit_amazon();
+    }
+
+    fn emit_amazon(&self) {
+        self.out.send(Event::Amazon(AmazonState {
+            paused_until: self
+                .amazon_paused_until
+                .filter(|(until, _)| Instant::now() < *until)
+                .map(|(_, unix)| unix),
+            queue: self.verify_queue.len(),
+            last_ok: self.amazon_last_ok,
+        }));
     }
 }
 
@@ -380,19 +887,11 @@ fn format_rejects(r: &HashMap<Reject, usize>) -> String {
     if r.is_empty() {
         return String::new();
     }
-    let label = |k: &Reject| match k {
-        Reject::NoPrice => "kein Preis",
-        Reject::PriceRange => "Preisgrenze",
-        Reject::NoAverage => "kein Ø90",
-        Reject::TooSmallDiscount => "Rabatt zu klein",
-        Reject::Keyword => "Stichwort",
-        Reject::NotLowest90 => "kein 90-T.-Tief",
-    };
     let mut parts: Vec<_> = r.iter().collect();
     parts.sort_by(|a, b| b.1.cmp(a.1));
     let s: Vec<String> = parts
         .iter()
-        .map(|(k, v)| format!("{} {v}", label(k)))
+        .map(|(k, v)| format!("{} {v}", k.label()))
         .collect();
     format!(" (verworfen: {})", s.join(", "))
 }

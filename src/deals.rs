@@ -1,50 +1,151 @@
 //! Deal-Modell und Bewertung: Ist ein Preis "deutlich günstiger als normal"?
 //!
-//! Maßstab ist der gewichtete 90-Tage-Durchschnittspreis desselben Preistyps.
-//! Kurzfristige "Mondpreise" (UVP, künstlich erhöhte Preise kurz vor einer
-//! Aktion) verfälschen diesen Wert kaum, anders als die Streichpreise auf Amazon.
+//! Maßstab ist ein Durchschnittspreis (Keepa: gewichteter 90-Tage-Durchschnitt,
+//! Merkliste: Durchschnitt der eigenen Messungen). Kurzfristige "Mondpreise"
+//! verfälschen diesen Wert kaum, anders als die Streichpreise auf Amazon.
 
 use crate::config::{Config, PriceType};
 use crate::keepa::{self, KeepaDeal, KeepaProduct};
 use serde::{Deserialize, Serialize};
 
+/// Woher ein Deal stammt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SourceKind {
+    #[default]
+    Keepa,
+    Feed,
+    Watchlist,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FoundDeal {
+    #[serde(default)]
+    pub kind: SourceKind,
+    /// Anzeigename der Quelle, z. B. "mydealz · Grafikkarten".
+    #[serde(default)]
+    pub source: String,
+    /// Eindeutiger Schlüssel (ASIN oder Feed-GUID) für die Duplikat-Erkennung.
+    #[serde(default)]
+    pub key: String,
+    /// Amazon-ASIN, leer falls unbekannt.
+    #[serde(default)]
     pub asin: String,
     pub title: String,
-    pub price_type: PriceType,
+    /// Link zum Beitrag bzw. Angebot.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub merchant: Option<String>,
+    #[serde(default)]
+    pub price_type: Option<PriceType>,
     /// Aktueller Preis in Cent.
-    pub price: i64,
-    /// 90-Tage-Durchschnitt in Cent.
-    pub avg90: i64,
-    /// 180-Tage-Durchschnitt in Cent (nur nach Live-Prüfung).
+    #[serde(default)]
+    pub price: Option<i64>,
+    /// Vergleichspreis in Cent (Durchschnitt oder Streichpreis, siehe `reference_label`).
+    #[serde(default, alias = "avg90")]
+    pub reference: Option<i64>,
+    #[serde(default = "default_reference_label")]
+    pub reference_label: String,
+    /// 180-Tage-Durchschnitt in Cent.
+    #[serde(default)]
     pub avg180: Option<i64>,
-    /// Allzeit-Tiefstpreis in Cent (nur nach Live-Prüfung).
+    /// Tiefstpreis in Cent.
+    #[serde(default)]
     pub all_time_min: Option<i64>,
-    /// Rabatt gegenüber dem 90-Tage-Durchschnitt in Prozent.
-    pub discount_pct: f64,
+    /// Rabatt gegenüber dem Vergleichspreis in Prozent.
+    #[serde(default)]
+    pub discount_pct: Option<f64>,
     /// Preissturz gegenüber den letzten 48 h laut Keepa (Prozent).
+    #[serde(default)]
     pub drop_48h_pct: Option<i64>,
+    #[serde(default)]
     pub is_lowest90: bool,
+    #[serde(default)]
     pub is_all_time_low: bool,
-    /// Preis wurde unmittelbar vor der Meldung live bei Amazon geprüft.
+    /// Wunschpreis der Merkliste erreicht.
+    #[serde(default)]
+    pub target_reached: bool,
+    /// Preis wurde unmittelbar vor der Meldung bei Amazon geprüft.
+    #[serde(default)]
     pub verified_live: bool,
+    /// Verkäufer laut Amazon-Seite.
+    #[serde(default)]
+    pub seller: Option<String>,
+    #[serde(default)]
     pub image_url: Option<String>,
-    /// Unix-Sekunden: wann Keepa die Preisänderung erkannt hat.
+    /// Unix-Sekunden: Zeitpunkt der Preisangabe bzw. des Beitrags.
+    #[serde(default)]
     pub seen_at: i64,
     /// Unix-Sekunden: Ende eines Blitzangebots.
+    #[serde(default)]
     pub lightning_end: Option<i64>,
+    #[serde(default)]
     pub warehouse_comment: Option<String>,
+    #[serde(default)]
     pub demo: bool,
 }
 
+fn default_reference_label() -> String {
+    "Ø 90 Tage".into()
+}
+
 impl FoundDeal {
-    pub fn keepa_url(&self) -> String {
-        format!(
-            "https://keepa.com/#!product/{}-{}",
-            keepa::DOMAIN_DE,
-            self.asin
-        )
+    /// Leerer Deal einer Quelle; Felder werden von den Quellen befüllt.
+    pub fn new(kind: SourceKind, source: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            kind,
+            source: source.into(),
+            key: key.into(),
+            asin: String::new(),
+            title: String::new(),
+            url: None,
+            merchant: None,
+            price_type: None,
+            price: None,
+            reference: None,
+            reference_label: default_reference_label(),
+            avg180: None,
+            all_time_min: None,
+            discount_pct: None,
+            drop_48h_pct: None,
+            is_lowest90: false,
+            is_all_time_low: false,
+            target_reached: false,
+            verified_live: false,
+            seller: None,
+            image_url: None,
+            seen_at: 0,
+            lightning_end: None,
+            warehouse_comment: None,
+            demo: false,
+        }
+    }
+
+    pub fn keepa_url(&self) -> Option<String> {
+        (!self.asin.is_empty()).then(|| {
+            format!(
+                "https://keepa.com/#!product/{}-{}",
+                keepa::DOMAIN_DE,
+                self.asin
+            )
+        })
+    }
+
+    /// Schlüssel für die Duplikat-Erkennung (alte Einträge haben nur die ASIN).
+    pub fn dedupe_key(&self) -> &str {
+        if self.key.is_empty() {
+            &self.asin
+        } else {
+            &self.key
+        }
+    }
+
+    /// Rabatt neu berechnen, falls Preis und Vergleichspreis bekannt sind.
+    pub fn recompute_discount(&mut self) {
+        self.discount_pct = match (self.price, self.reference) {
+            (Some(p), Some(r)) if r > 0 => Some(discount_pct(p, r)),
+            _ => None,
+        };
     }
 }
 
@@ -57,6 +158,23 @@ pub enum Reject {
     TooSmallDiscount,
     Keyword,
     NotLowest90,
+    NotAmazon,
+    TooOld,
+}
+
+impl Reject {
+    pub fn label(self) -> &'static str {
+        match self {
+            Reject::NoPrice => "kein Preis",
+            Reject::PriceRange => "Preisgrenze",
+            Reject::NoAverage => "kein Ø",
+            Reject::TooSmallDiscount => "Rabatt zu klein",
+            Reject::Keyword => "Stichwort",
+            Reject::NotLowest90 => "kein 90-T.-Tief",
+            Reject::NotAmazon => "nicht Amazon",
+            Reject::TooOld => "zu alt",
+        }
+    }
 }
 
 pub fn discount_pct(price: i64, avg: i64) -> f64 {
@@ -66,11 +184,17 @@ pub fn discount_pct(price: i64, avg: i64) -> f64 {
     (avg - price) as f64 / avg as f64 * 100.0
 }
 
+// ---------------------------------------------------------------------------
+// Keepa
+// ---------------------------------------------------------------------------
+
 /// Ersten Filter auf ein Keepa-Deal-Objekt anwenden.
 pub fn evaluate(deal: &KeepaDeal, pt: PriceType, cfg: &Config) -> Result<FoundDeal, Reject> {
     let idx = pt.keepa_index();
     let price = deal.current_price(idx).ok_or(Reject::NoPrice)?;
-    check_price_range(price, cfg)?;
+    if !cfg.price_in_range(price) {
+        return Err(Reject::PriceRange);
+    }
 
     let avg90 = deal
         .avg_price(keepa::interval::DAYS_90, idx)
@@ -81,34 +205,31 @@ pub fn evaluate(deal: &KeepaDeal, pt: PriceType, cfg: &Config) -> Result<FoundDe
     }
 
     let title = clean_title(deal.title.as_deref().unwrap_or(&deal.asin));
-    check_keywords(&title, cfg)?;
+    if !cfg.title_matches(&title) {
+        return Err(Reject::Keyword);
+    }
 
-    let seen_at = keepa::keepa_minutes_to_unix(deal.last_update.max(deal.creation_date));
-    Ok(FoundDeal {
-        asin: deal.asin.clone(),
-        title,
-        price_type: pt,
-        price,
-        avg90,
-        avg180: None,
-        all_time_min: None,
-        discount_pct: discount,
-        drop_48h_pct: deal
-            .delta_percent(keepa::interval::DAY, idx)
-            .filter(|p| *p > 0),
-        is_lowest90: false,
-        is_all_time_low: false,
-        verified_live: false,
-        image_url: deal.image_url(),
-        seen_at,
-        lightning_end: (deal.lightning_end > 0)
-            .then(|| keepa::keepa_minutes_to_unix(deal.lightning_end)),
-        warehouse_comment: deal.warehouse_condition_comment.clone(),
-        demo: false,
-    })
+    let mut d = FoundDeal::new(SourceKind::Keepa, "Keepa", deal.asin.clone());
+    d.asin = deal.asin.clone();
+    d.url = Some(cfg.product_url(&deal.asin));
+    d.title = title;
+    d.price_type = Some(pt);
+    d.merchant = Some(pt.label().into());
+    d.price = Some(price);
+    d.reference = Some(avg90);
+    d.discount_pct = Some(discount);
+    d.drop_48h_pct = deal
+        .delta_percent(keepa::interval::DAY, idx)
+        .filter(|p| *p > 0);
+    d.image_url = deal.image_url();
+    d.seen_at = keepa::keepa_minutes_to_unix(deal.last_update.max(deal.creation_date));
+    d.lightning_end =
+        (deal.lightning_end > 0).then(|| keepa::keepa_minutes_to_unix(deal.lightning_end));
+    d.warehouse_comment = deal.warehouse_condition_comment.clone();
+    Ok(d)
 }
 
-/// Kandidaten mit frischen Produktdaten (Live-Preis + Statistik) abgleichen.
+/// Kandidaten mit frischen Keepa-Produktdaten (Live-Preis + Statistik) abgleichen.
 pub fn apply_product_stats(
     mut deal: FoundDeal,
     product: &KeepaProduct,
@@ -118,26 +239,28 @@ pub fn apply_product_stats(
     let Some(stats) = &product.stats else {
         return Ok(deal);
     };
-    let idx = deal.price_type.keepa_index();
+    let idx = deal.price_type.unwrap_or(PriceType::Amazon).keepa_index();
 
     // Fehlt der aktuelle Preis jetzt, ist das Angebot weg (ausverkauft o. Ä.).
     let price = stats.current(idx).ok_or(Reject::NoPrice)?;
-    check_price_range(price, cfg)?;
-    let avg90 = stats.avg90(idx).unwrap_or(deal.avg90);
-
-    deal.price = price;
-    deal.avg90 = avg90;
+    if !cfg.price_in_range(price) {
+        return Err(Reject::PriceRange);
+    }
+    deal.price = Some(price);
+    if let Some(avg) = stats.avg90(idx) {
+        deal.reference = Some(avg);
+    }
     deal.avg180 = stats.avg180(idx);
     deal.all_time_min = stats.all_time_min(idx);
     deal.is_lowest90 = stats.is_lowest90(idx);
     deal.is_all_time_low = stats.is_lowest(idx);
-    deal.discount_pct = discount_pct(price, avg90);
+    deal.recompute_discount();
     deal.verified_live = live;
     if product.last_update > 0 {
         deal.seen_at = keepa::keepa_minutes_to_unix(product.last_update);
     }
 
-    if deal.discount_pct < cfg.min_discount_pct as f64 {
+    if deal.discount_pct.unwrap_or(0.0) < cfg.min_discount_pct as f64 {
         return Err(Reject::TooSmallDiscount);
     }
     if cfg.only_lowest_90 && !deal.is_lowest90 {
@@ -146,32 +269,8 @@ pub fn apply_product_stats(
     Ok(deal)
 }
 
-fn check_price_range(price: i64, cfg: &Config) -> Result<(), Reject> {
-    let eur = price as f64 / 100.0;
-    if eur < cfg.min_price_eur || (cfg.max_price_eur > 0.0 && eur > cfg.max_price_eur) {
-        return Err(Reject::PriceRange);
-    }
-    Ok(())
-}
-
-fn check_keywords(title: &str, cfg: &Config) -> Result<(), Reject> {
-    let lower = title.to_lowercase();
-    let include = cfg.include_words();
-    if !include.is_empty() && !include.iter().any(|w| lower.contains(w.as_str())) {
-        return Err(Reject::Keyword);
-    }
-    if cfg
-        .exclude_words()
-        .iter()
-        .any(|w| lower.contains(w.as_str()))
-    {
-        return Err(Reject::Keyword);
-    }
-    Ok(())
-}
-
-/// Keepa-Titel können vereinzelt HTML-Markup oder Entities enthalten.
-fn clean_title(s: &str) -> String {
+/// Titel können vereinzelt HTML-Markup oder Entities enthalten.
+pub fn clean_title(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
     for c in s.chars() {
@@ -185,9 +284,72 @@ fn clean_title(s: &str) -> String {
     out.replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&#8211;", "–")
+        .replace("&#038;", "&")
+        .replace("&nbsp;", " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// ---------------------------------------------------------------------------
+// Formatierung und Preis-Parsing
+// ---------------------------------------------------------------------------
+
+/// Cent-Betrag im deutschen Format, z. B. `1.249,99 €`.
+pub fn eur(cents: i64) -> String {
+    let neg = cents < 0;
+    let c = cents.unsigned_abs();
+    let euros = (c / 100).to_string();
+    let mut grouped = String::new();
+    for (i, ch) in euros.chars().enumerate() {
+        if i > 0 && (euros.len() - i).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(ch);
+    }
+    format!("{}{},{:02} €", if neg { "-" } else { "" }, grouped, c % 100)
+}
+
+/// Euro-Betrag aus Text lesen, deutsch ("1.249,99 €", "84€") oder
+/// englisch notiert ("€ 330.66", "1,234.56"). Ergebnis in Cent.
+pub fn parse_euro(s: &str) -> Option<i64> {
+    let num: String = s
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        .collect();
+    let num = num.trim_end_matches(['.', ',']);
+    if num.is_empty() {
+        return None;
+    }
+    let last_sep = num.rfind(['.', ',']);
+    let (int_part, frac_part) = match last_sep {
+        Some(i) => {
+            let frac = &num[i + 1..];
+            let has_both = num.contains('.') && num.contains(',');
+            // Dezimaltrenner, wenn beide Trenner vorkommen oder 1–2 Nachkommastellen folgen.
+            if has_both || frac.len() <= 2 {
+                (&num[..i], frac)
+            } else {
+                (num, "")
+            }
+        }
+        None => (num, ""),
+    };
+    let euros: i64 = int_part
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    let cents: i64 = match frac_part.len() {
+        0 => 0,
+        1 => frac_part.parse::<i64>().ok()? * 10,
+        _ => frac_part[..2].parse().ok()?,
+    };
+    Some(euros * 100 + cents)
 }
 
 #[cfg(test)]
@@ -209,9 +371,10 @@ mod tests {
     fn accepts_big_discount() {
         let cfg = Config::default();
         let d = evaluate(&deal(14_999, 22_000), PriceType::Amazon, &cfg).unwrap();
-        assert!((d.discount_pct - 31.8).abs() < 0.1);
+        assert!((d.discount_pct.unwrap() - 31.8).abs() < 0.1);
         assert_eq!(d.title, "Samsung 990 PRO 2TB NVMe SSD");
         assert_eq!(d.drop_48h_pct, Some(30));
+        assert_eq!(d.dedupe_key(), "B0TEST");
     }
 
     #[test]
@@ -257,29 +420,35 @@ mod tests {
             Reject::TooSmallDiscount
         );
     }
-}
 
-/// Cent-Betrag im deutschen Format, z. B. `1.249,99 €`.
-pub fn eur(cents: i64) -> String {
-    let neg = cents < 0;
-    let c = cents.unsigned_abs();
-    let euros = (c / 100).to_string();
-    let mut grouped = String::new();
-    for (i, ch) in euros.chars().enumerate() {
-        if i > 0 && (euros.len() - i).is_multiple_of(3) {
-            grouped.push('.');
-        }
-        grouped.push(ch);
-    }
-    format!("{}{},{:02} €", if neg { "-" } else { "" }, grouped, c % 100)
-}
-
-#[cfg(test)]
-mod eur_tests {
     #[test]
-    fn formats() {
-        assert_eq!(super::eur(124_999), "1.249,99 €");
-        assert_eq!(super::eur(5), "0,05 €");
-        assert_eq!(super::eur(100_000_00), "100.000,00 €");
+    fn old_stored_deals_still_load() {
+        let old = r#"{"asin":"B0X","title":"T","price_type":"Amazon","price":100,"avg90":200,
+            "avg180":null,"all_time_min":null,"discount_pct":50.0,"drop_48h_pct":null,
+            "is_lowest90":false,"is_all_time_low":false,"verified_live":true,"image_url":null,
+            "seen_at":0,"lightning_end":null,"warehouse_comment":null,"demo":false}"#;
+        let d: FoundDeal = serde_json::from_str(old).unwrap();
+        assert_eq!(d.reference, Some(200));
+        assert_eq!(d.kind, SourceKind::Keepa);
+        assert_eq!(d.dedupe_key(), "B0X");
+    }
+
+    #[test]
+    fn formats_euro() {
+        assert_eq!(eur(124_999), "1.249,99 €");
+        assert_eq!(eur(5), "0,05 €");
+        assert_eq!(eur(10_000_000), "100.000,00 €");
+    }
+
+    #[test]
+    fn parses_euro() {
+        assert_eq!(parse_euro("2.039,90€"), Some(203_990));
+        assert_eq!(parse_euro("84€"), Some(8_400));
+        assert_eq!(parse_euro("€ 330.66"), Some(33_066));
+        assert_eq!(parse_euro("1,234.56 €"), Some(123_456));
+        assert_eq!(parse_euro("1.249 €"), Some(124_900));
+        assert_eq!(parse_euro("57,8 €"), Some(5_780));
+        assert_eq!(parse_euro("für 59,99€ (statt 69€)"), Some(5_999));
+        assert_eq!(parse_euro("kostenlos"), None);
     }
 }
