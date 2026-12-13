@@ -156,7 +156,26 @@ struct Worker {
     /// Titel-Schlüssel kürzlich gemeldeter Deals (→ Fundzeitpunkt), um denselben
     /// Deal aus mydealz und preisjaeger nur einmal zu melden.
     recent_titles: HashMap<String, i64>,
+    /// Ausstehende Preisvergleiche in anderen EU-Amazon-Shops.
+    eu_queue: VecDeque<EuTask>,
+    /// Letzter EU-Vergleich je ASIN (Unix-Sekunden), höchstens einmal pro Tag.
+    eu_checked: HashMap<String, i64>,
+    /// Warnung zum falschen Amazon-Standort bereits ausgegeben.
+    location_warned: bool,
 }
+
+/// Preisvergleich eines Artikels in weiteren EU-Shops (ein Abruf pro Shop).
+struct EuTask {
+    asin: String,
+    title: String,
+    image: Option<String>,
+    de_price: i64,
+    markets: VecDeque<String>,
+    best: Option<(String, i64)>,
+}
+
+const EU_RECHECK_SECS: i64 = 24 * 3600;
+const MAX_EU_QUEUE: usize = 100;
 
 impl Worker {
     fn new(cfg: Config, store: Store, out: Emitter) -> Self {
@@ -179,6 +198,9 @@ impl Worker {
             verify_queue: VecDeque::new(),
             asin_cache: HashMap::new(),
             recent_titles: HashMap::new(),
+            eu_queue: VecDeque::new(),
+            eu_checked: HashMap::new(),
+            location_warned: false,
         }
     }
 
@@ -344,6 +366,15 @@ impl Worker {
                 .unwrap_or(0.0)
                 .total_cmp(&a.discount_pct.unwrap_or(0.0))
         });
+        for d in &deals {
+            if d.kind != SourceKind::EuPrice
+                && !d.demo
+                && let Some(p) = d.price
+                && !d.asin.is_empty()
+            {
+                self.queue_eu_check(&d.asin, &d.title, d.image_url.clone(), p);
+            }
+        }
         let now = unix_now();
         for d in &deals {
             self.recent_titles.insert(deals::title_key(&d.title), now);
@@ -584,12 +615,107 @@ impl Worker {
         let interval = self.cfg.watch_interval_mins.max(5) as i64 * 60;
         if let Ok(Some(asin)) = self.store.next_due(unix_now(), interval) {
             self.check_watch(&asin);
+            return;
+        }
+        if let Some(task) = self.eu_queue.pop_front() {
+            self.eu_step(task);
+        }
+    }
+
+    /// EU-Preisvergleich für einen Artikel einplanen (höchstens einmal pro Tag).
+    fn queue_eu_check(&mut self, asin: &str, title: &str, image: Option<String>, de_price: i64) {
+        if !self.cfg.amazon_enabled || !self.cfg.eu_compare || self.cfg.eu_markets.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        if self
+            .eu_checked
+            .get(asin)
+            .is_some_and(|t| now - t < EU_RECHECK_SECS)
+            || self.eu_queue.iter().any(|t| t.asin == asin)
+        {
+            return;
+        }
+        self.eu_checked.insert(asin.to_string(), now);
+        if self.eu_queue.len() >= MAX_EU_QUEUE {
+            self.eu_queue.pop_front();
+        }
+        self.eu_queue.push_back(EuTask {
+            asin: asin.to_string(),
+            title: title.to_string(),
+            image,
+            de_price,
+            markets: self.cfg.eu_markets.iter().cloned().collect(),
+            best: None,
+        });
+    }
+
+    /// Einen Shop des EU-Vergleichs abfragen; nach dem letzten Shop auswerten.
+    fn eu_step(&mut self, mut task: EuTask) {
+        let Some(market) = task.markets.pop_front() else {
+            return;
+        };
+        match self.amazon_fetch_market(&market, &task.asin) {
+            Ok(page) => {
+                if let Some(p) = page.price.filter(|_| page.available)
+                    && task.best.as_ref().is_none_or(|(_, b)| p < *b)
+                {
+                    task.best = Some((market, p));
+                }
+            }
+            // Bot-Prüfung: Shop später erneut versuchen.
+            Err(AmazonError::Blocked) => task.markets.push_back(market),
+            Err(_) => {}
+        }
+        if !task.markets.is_empty() {
+            self.eu_queue.push_front(task);
+            return;
+        }
+        let Some((market, best)) = task.best else {
+            return;
+        };
+        let savings = task.de_price - best;
+        let pct = deals::discount_pct(best, task.de_price);
+        if pct < self.cfg.eu_min_savings_pct as f64
+            || (savings as f64) < self.cfg.eu_min_savings_eur * 100.0
+        {
+            return;
+        }
+        let mut d = FoundDeal::new(
+            SourceKind::EuPrice,
+            "EU-Preisvergleich",
+            format!("eu:{}:{market}", task.asin),
+        );
+        d.asin = task.asin.clone();
+        d.title = task.title;
+        d.url = Some(format!("https://www.amazon.{market}/dp/{}", task.asin));
+        d.merchant = Some(format!("Amazon.{market}"));
+        d.price = Some(best);
+        d.reference = Some(task.de_price);
+        d.reference_label = "Preis auf amazon.de".into();
+        d.recompute_discount();
+        d.image_url = task.image;
+        d.verified_live = true;
+        d.seen_at = unix_now();
+        d.note = Some(format!(
+            "Bestellung bei amazon.{market} mit deinem Amazon-Konto möglich – Versandkosten nach Deutschland beachten"
+        ));
+        if self.is_new(&d) {
+            self.report(vec![d]);
         }
     }
 
     fn amazon_fetch(&mut self, asin: &str) -> Result<crate::amazon::AmazonPage, AmazonError> {
+        self.amazon_fetch_market("de", asin)
+    }
+
+    fn amazon_fetch_market(
+        &mut self,
+        market: &str,
+        asin: &str,
+    ) -> Result<crate::amazon::AmazonPage, AmazonError> {
         self.amazon_last_request = Some(Instant::now());
-        let res = self.amazon.fetch(asin);
+        let res = self.amazon.fetch_market(market, asin);
         match &res {
             Ok(_) => {
                 self.amazon_backoff = Duration::ZERO;
@@ -611,6 +737,17 @@ impl Worker {
                     ),
                 );
                 self.flush_verify_queue("Amazon pausiert", false);
+            }
+            Err(AmazonError::WrongLocation) if !self.location_warned => {
+                self.location_warned = true;
+                self.out.log(
+                    Level::Warn,
+                    format!(
+                        "amazon.{market}: Amazon ordnet diesen Rechner einem Lieferort im Ausland zu (z. B. VPN/VPS). \
+                         Preise können nicht geprüft werden – Feed-Deals werden ungeprüft gemeldet. \
+                         Abhilfe: Amazon-Abrufe direkt über den Heimanschluss leiten oder Amazon in den Einstellungen ausschalten."
+                    ),
+                );
             }
             Err(_) => {}
         }
@@ -763,7 +900,7 @@ impl Worker {
             }
             // Sonst lieber ungeprüft melden als einen Deal verpassen.
             Err(e) => {
-                if e != AmazonError::Blocked {
+                if !matches!(e, AmazonError::Blocked | AmazonError::WrongLocation) {
                     self.out
                         .log(Level::Warn, format!("Nachprüfung {asin}: {e}"));
                 }
@@ -811,6 +948,9 @@ impl Worker {
                     page.price,
                 );
                 if let Some(p) = page.price {
+                    if let Some(t) = &page.title {
+                        self.queue_eu_check(asin, t, page.image.clone(), p);
+                    }
                     let mut d = FoundDeal::new(SourceKind::Watchlist, "Merkliste", asin);
                     d.asin = asin.to_string();
                     d.title = page.title.clone().unwrap_or_else(|| asin.to_string());
@@ -847,7 +987,7 @@ impl Worker {
             }
             Err(e) => {
                 let _ = self.store.record_error(asin, now, &e.to_string());
-                if e != AmazonError::Blocked {
+                if !matches!(e, AmazonError::Blocked | AmazonError::WrongLocation) {
                     self.out.log(Level::Warn, format!("Merkliste {asin}: {e}"));
                 }
             }

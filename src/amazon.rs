@@ -40,6 +40,9 @@ pub enum AmazonError {
     Network(String),
     /// Seite geladen, aber Aufbau unbekannt (kein Titel gefunden).
     Unparsable,
+    /// Amazon ordnet den Abruf einem anderen Land zu (Lieferort außerhalb,
+    /// fremde Währung) – Preis und Verfügbarkeit sind dann nicht aussagekräftig.
+    WrongLocation,
 }
 
 impl std::fmt::Display for AmazonError {
@@ -50,6 +53,10 @@ impl std::fmt::Display for AmazonError {
             AmazonError::Http(c) => write!(f, "Amazon HTTP {c}"),
             AmazonError::Network(e) => write!(f, "Netzwerkfehler: {e}"),
             AmazonError::Unparsable => write!(f, "Seite nicht auswertbar"),
+            AmazonError::WrongLocation => write!(
+                f,
+                "Amazon ordnet den Abruf einem Lieferort außerhalb des Shop-Landes zu (z. B. über VPN/VPS) – Preis nicht prüfbar"
+            ),
         }
     }
 }
@@ -75,9 +82,15 @@ impl Default for AmazonClient {
 
 impl AmazonClient {
     pub fn fetch(&self, asin: &str) -> Result<AmazonPage, AmazonError> {
+        self.fetch_market("de", asin)
+    }
+
+    /// Produktseite eines Amazon-Shops abrufen; `market` ist die Domain-Endung
+    /// ("de", "fr", "it", "es", "nl", "com.be").
+    pub fn fetch_market(&self, market: &str, asin: &str) -> Result<AmazonPage, AmazonError> {
         let mut resp = self
             .agent
-            .get(format!("https://www.amazon.de/dp/{asin}"))
+            .get(format!("https://www.amazon.{market}/dp/{asin}"))
             .header("Accept-Language", "de-DE,de;q=0.9")
             .header(
                 "Accept",
@@ -106,6 +119,13 @@ fn sel(s: &str) -> Selector {
 }
 
 static TITLE: LazyLock<Selector> = LazyLock::new(|| sel("#productTitle"));
+static PAY_LABEL: LazyLock<Selector> = LazyLock::new(|| {
+    sel("#apex-pricetopay-accessibility-label, .apex-pricetopay-accessibility-label")
+});
+static OUT_OF_STOCK: LazyLock<Selector> = LazyLock::new(|| sel("#outOfStock"));
+static DELIVER_TO: LazyLock<Selector> = LazyLock::new(|| {
+    sel("#glow-ingress-line1, #glow-ingress-line2, #contextualIngressPtLabel_deliveryShortLine")
+});
 /// Preis-Container in der Reihenfolge ihrer Zuverlässigkeit.
 static PRICE_BOXES: LazyLock<Vec<Selector>> = LazyLock::new(|| {
     [
@@ -183,9 +203,23 @@ const BLOCK_MARKERS: &[&str] = &[
     "api-services-support@amazon.com",
 ];
 
+/// Sichtbarer Text eines Elements (ohne Inhalte von `<script>`/`<style>`).
 fn text_of(el: scraper::ElementRef) -> String {
-    el.text()
-        .collect::<Vec<_>>()
+    let mut parts = Vec::new();
+    for node in el.descendants() {
+        let Some(text) = node.value().as_text() else {
+            continue;
+        };
+        let in_code = node.ancestors().any(|a| {
+            a.value()
+                .as_element()
+                .is_some_and(|e| matches!(e.name(), "script" | "style" | "noscript"))
+        });
+        if !in_code {
+            parts.push(&**text);
+        }
+    }
+    parts
         .join(" ")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -206,24 +240,34 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         return Err(AmazonError::Unparsable);
     }
 
-    let price = PRICE_BOXES
-        .iter()
-        .flat_map(|s| doc.select(s))
-        .find_map(|boxed| {
-            let off = boxed
-                .select(&OFFSCREEN)
-                .next()
-                .map(text_of)
-                .and_then(|t| parse_euro(&t));
-            off.or_else(|| {
-                let whole = boxed.select(&WHOLE).next().map(text_of)?;
-                let frac = boxed
-                    .select(&FRACTION)
-                    .next()
-                    .map(text_of)
-                    .unwrap_or_default();
-                parse_euro(&format!("{},{}", whole.trim_end_matches([',', '.']), frac))
-            })
+    // Bevorzugt: Barrierefreiheits-Text des Zahlpreises ("81,98 € mit 19 Prozent Einsparungen").
+    let price = doc
+        .select(&PAY_LABEL)
+        .next()
+        .and_then(|e| parse_euro(&text_of(e)))
+        .or_else(|| {
+            PRICE_BOXES
+                .iter()
+                .flat_map(|s| doc.select(s))
+                .find_map(|boxed| {
+                    let off = boxed
+                        .select(&OFFSCREEN)
+                        .next()
+                        .map(text_of)
+                        .and_then(|t| parse_euro(&t));
+                    off.or_else(|| {
+                        let whole = boxed.select(&WHOLE).next().map(text_of)?;
+                        let frac = boxed
+                            .select(&FRACTION)
+                            .next()
+                            .map(text_of)
+                            .unwrap_or_default();
+                        // "a-price-whole" enthält oft ein eigenes Element für das Komma.
+                        let whole: String = whole.chars().filter(|c| c.is_ascii_digit()).collect();
+                        let frac: String = frac.chars().filter(|c| c.is_ascii_digit()).collect();
+                        parse_euro(&format!("{whole},{frac}"))
+                    })
+                })
         })
         .or_else(|| {
             PRICE_LEGACY
@@ -238,9 +282,22 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         .next()
         .map(text_of)
         .unwrap_or_default();
-    let unavailable = availability.contains("nicht verfügbar")
-        || availability.contains("Currently unavailable")
-        || availability.contains("nicht auf Lager");
+    // Hinweise auf "nicht verfügbar" (de, en, fr, it, es, nl).
+    const UNAVAILABLE: &[&str] = &[
+        "nicht verfügbar",
+        "nicht auf Lager",
+        "Currently unavailable",
+        "indisponible",
+        "non disponibile",
+        "no disponible",
+        "niet beschikbaar",
+        "niet verkrijgbaar",
+    ];
+    let lower = availability.to_lowercase();
+    let unavailable = doc.select(&OUT_OF_STOCK).next().is_some()
+        || UNAVAILABLE
+            .iter()
+            .any(|m| lower.contains(&m.to_lowercase()));
     let no_buybox = doc.select(&SEE_ALL_OFFERS).next().is_some();
     let list_price = price.and_then(|p| {
         let lp = LIST_PRICES
@@ -274,6 +331,72 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
             .or_else(|| e.value().attr("src"))
             .map(str::to_string)
     });
+
+    // Lieferort/Währung passen nicht zum Shop (Abruf über ausländische IP).
+    const WRONG_LOCATION: &[&str] = &[
+        "ausgewählten zustellungsort",
+        "gewählten lieferort",
+        "gewählten zustellungsort",
+        "cannot be shipped to your selected delivery location",
+        "ne peut pas être expédié à l'adresse de livraison",
+        "non può essere spedito all'indirizzo",
+        "no se puede enviar a la dirección",
+        "kan niet worden verzonden naar het",
+    ];
+    if WRONG_LOCATION.iter().any(|m| lower.contains(m)) {
+        return Err(AmazonError::WrongLocation);
+    }
+    // Lieferort im Seitenkopf: lokal "Ort PLZ", aus dem Ausland ein Ländername.
+    const FOREIGN_DELIVERY: &[&str] = &[
+        // Gekürzt, da Amazon lange Namen abschneidet ("Vereinigte Staate…").
+        "vereinigte staate",
+        "united state",
+        "états-uni",
+        "stati unit",
+        "estados unid",
+        "verenigde staat",
+        "vereinigtes kön",
+        "united kingd",
+        "kanada",
+        "canada",
+        "singapur",
+        "singapore",
+        "schweiz",
+        "switzerland",
+        "japan",
+    ];
+    let deliver_to = doc
+        .select(&DELIVER_TO)
+        .map(text_of)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if FOREIGN_DELIVERY.iter().any(|c| deliver_to.contains(c)) {
+        return Err(AmazonError::WrongLocation);
+    }
+    if price.is_some() {
+        let ctx = doc
+            .select(&PAY_LABEL)
+            .next()
+            .map(text_of)
+            .or_else(|| {
+                PRICE_BOXES
+                    .iter()
+                    .flat_map(|s| doc.select(s))
+                    .next()
+                    .map(text_of)
+            })
+            .unwrap_or_default();
+        const FOREIGN_CURRENCY: &[&str] = &[
+            "USD", "US$", "$", "£", "GBP", "CHF", "PLN", "SEK", "zł", "kr",
+        ];
+        if !ctx.contains('€')
+            && !ctx.contains("EUR")
+            && FOREIGN_CURRENCY.iter().any(|c| ctx.contains(c))
+        {
+            return Err(AmazonError::WrongLocation);
+        }
+    }
 
     Ok(AmazonPage {
         title,
@@ -349,6 +472,56 @@ mod tests {
     }
 
     #[test]
+    fn reads_nested_price_and_detects_foreign_location() {
+        // Aufbau wie auf echten Seiten (gekürzt): Komma als eigenes Element,
+        // leeres a-offscreen, Barrierefreiheits-Text mit dem Zahlpreis.
+        let page = r#"<html><body><span id="productTitle">Netzteil</span>
+            <div id="corePriceDisplay_desktop_feature_div">
+              <span id="apex-pricetopay-accessibility-label" class="aok-offscreen"> 81,98&nbsp;€ mit 19 Prozent Einsparungen </span>
+              <span class="a-price priceToPay"><span class="a-offscreen"> </span><span aria-hidden="true">
+              <span class="a-price-whole">81<span class="a-price-decimal">,</span></span><span class="a-price-fraction">98</span>
+              <span class="a-price-symbol">€</span></span></span>
+            </div>
+            <div id="availability"><script>P.when("A").execute(function(){ var x = "nicht verfügbar"; });</script><span>Auf Lager</span></div>
+            </body></html>"#;
+        let p = parse(page).unwrap();
+        assert_eq!(p.price, Some(8_198));
+        assert_eq!(
+            p.availability, "Auf Lager",
+            "Skript-Inhalte werden ignoriert"
+        );
+        assert!(p.available);
+
+        let usd = page
+            .replace("81,98&nbsp;€", "81,98&nbsp;USD")
+            .replace(">€<", ">USD<");
+        assert_eq!(parse(&usd).unwrap_err(), AmazonError::WrongLocation);
+
+        let elsewhere = page.replace(
+            "<span>Auf Lager</span>",
+            r#"<div id="outOfStock">Dieser Artikel kann nicht an den von dir gewählten Lieferort versendet werden.</div>"#,
+        );
+        assert_eq!(parse(&elsewhere).unwrap_err(), AmazonError::WrongLocation);
+
+        let abroad = page.replace(
+            "<body>",
+            r#"<body><span id="glow-ingress-line1">Liefern nach Vereinigte Staate...</span>"#,
+        );
+        assert_eq!(parse(&abroad).unwrap_err(), AmazonError::WrongLocation);
+        let home = page.replace(
+            "<body>",
+            r#"<body><span id="glow-ingress-line1">Liefern an Berlin 10115</span>"#,
+        );
+        assert!(parse(&home).is_ok());
+
+        let oos = page.replace(
+            "<span>Auf Lager</span>",
+            r#"<div id="outOfStock">Derzeit nicht verfügbar.</div>"#,
+        );
+        assert!(parse(&oos).unwrap().unavailable);
+    }
+
+    #[test]
     fn falls_back_to_whole_and_fraction() {
         let html = PAGE.replace(r#"<span class="a-offscreen">1.149,99 €</span>"#, "");
         assert_eq!(parse(&html).unwrap().price, Some(114_999));
@@ -401,5 +574,40 @@ mod tests {
             Some("B0BHJJ9Y77")
         );
         assert_eq!(extract_asin("hallo"), None);
+    }
+}
+
+/// Gespeicherte Produktseiten auswerten (Entwicklung):
+/// `AMAZON_PAGES_DIR=… cargo test parse_saved_pages -- --ignored --nocapture`
+#[cfg(test)]
+mod saved_pages {
+    #[test]
+    #[ignore]
+    fn parse_saved_pages() {
+        let dir = std::env::var("AMAZON_PAGES_DIR").expect("AMAZON_PAGES_DIR setzen");
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        for p in files {
+            let html = std::fs::read_to_string(&p).unwrap_or_default();
+            match super::parse(&html) {
+                Ok(page) => println!(
+                    "{}: Preis {:?} | verfügbar {} | nicht verf. {} | Buy-Box fehlt {} | Vergleich {:?} | Verkäufer {:?} | Verfügbarkeit „{}“ | Titel {:?}",
+                    p.file_name().unwrap().to_string_lossy(),
+                    page.price,
+                    page.available,
+                    page.unavailable,
+                    page.no_buybox,
+                    page.list_price,
+                    page.seller,
+                    page.availability.chars().take(40).collect::<String>(),
+                    page.title.map(|t| t.chars().take(50).collect::<String>())
+                ),
+                Err(e) => println!("{}: Fehler {e}", p.file_name().unwrap().to_string_lossy()),
+            }
+        }
     }
 }

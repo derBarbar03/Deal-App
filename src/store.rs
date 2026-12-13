@@ -366,6 +366,7 @@ fn group_of(deal: &FoundDeal) -> String {
     match deal.kind {
         SourceKind::Feed => "feed".into(),
         SourceKind::Watchlist => "watch".into(),
+        SourceKind::EuPrice => "eu".into(),
         SourceKind::Keepa => match deal.price_type {
             Some(crate::config::PriceType::New) => "new",
             Some(crate::config::PriceType::Warehouse) => "warehouse",

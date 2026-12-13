@@ -190,6 +190,14 @@ pub struct Config {
     pub watch_min_samples: u32,
     /// Feed-Deals mit ASIN vor der Meldung auf amazon.de nachprüfen.
     pub verify_feed_deals: bool,
+    /// Gefundene Deals und Merkliste in anderen EU-Amazon-Shops vergleichen.
+    pub eu_compare: bool,
+    /// Shops als Domain-Endung, z. B. "fr", "it", "es", "nl", "com.be".
+    pub eu_markets: Vec<String>,
+    /// Melden, wenn ein anderer Shop um so viel Prozent günstiger ist …
+    pub eu_min_savings_pct: u32,
+    /// … und mindestens so viele Euro spart (Versandkosten!).
+    pub eu_min_savings_eur: f64,
 
     // --- Quelle: Keepa (kostenpflichtig, optional) ----------------------
     pub keepa_enabled: bool,
@@ -240,6 +248,12 @@ impl Default for Config {
             amazon_min_gap_secs: 30,
             watch_min_samples: 6,
             verify_feed_deals: true,
+            eu_compare: true,
+            eu_markets: ["fr", "it", "es", "nl", "com.be"]
+                .map(String::from)
+                .to_vec(),
+            eu_min_savings_pct: 10,
+            eu_min_savings_eur: 15.0,
 
             keepa_enabled: false,
             keepa_api_key: String::new(),
@@ -256,7 +270,7 @@ impl Default for Config {
 }
 
 /// Aktuelle Format-Version der Einstellungen.
-pub const CONFIG_VERSION: u32 = 6;
+pub const CONFIG_VERSION: u32 = 7;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {

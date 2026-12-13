@@ -15,6 +15,8 @@ pub enum SourceKind {
     Keepa,
     Feed,
     Watchlist,
+    /// Günstiger in einem anderen EU-Amazon-Shop.
+    EuPrice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,7 +241,8 @@ pub fn reference_rank(label: &str) -> u8 {
         || label.contains("Vergleichspreis")
     {
         3
-    } else if label.contains("(Amazon)")
+    } else if label.contains("amazon.de")
+        || label.contains("(Amazon)")
         || label.contains("laut Amazon")
         || label.contains("Streichpreis Amazon")
     {
@@ -387,11 +390,27 @@ pub fn eur(cents: i64) -> String {
 /// Euro-Betrag aus Text lesen, deutsch ("1.249,99 €", "84€") oder
 /// englisch notiert ("€ 330.66", "1,234.56"). Ergebnis in Cent.
 pub fn parse_euro(s: &str) -> Option<i64> {
-    let num: String = s
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
-        .collect();
+    // Zahl ab der ersten Ziffer; Leerzeichen (auch geschützte, z. B. im
+    // französischen "1 149,99 €") gelten zwischen Ziffern als Tausendertrenner.
+    let chars: Vec<char> = s.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+    let mut num = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_ascii_digit() || *c == '.' || *c == ',' {
+            num.push(*c);
+        } else if matches!(c, ' ' | '\u{a0}' | '\u{202f}')
+            && num.ends_with(|p: char| p.is_ascii_digit())
+            && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit())
+            && chars[i + 1..]
+                .iter()
+                .take_while(|n| n.is_ascii_digit())
+                .count()
+                == 3
+        {
+            continue;
+        } else {
+            break;
+        }
+    }
     let num = num.trim_end_matches(['.', ',']);
     if num.is_empty() {
         return None;
@@ -585,5 +604,12 @@ mod tests {
         assert_eq!(parse_euro("57,8 €"), Some(5_780));
         assert_eq!(parse_euro("für 59,99€ (statt 69€)"), Some(5_999));
         assert_eq!(parse_euro("kostenlos"), None);
+        assert_eq!(parse_euro("1\u{202f}149,99\u{a0}€"), Some(114_999));
+        assert_eq!(parse_euro("1 149,99 €"), Some(114_999));
+        assert_eq!(parse_euro("ab 99 € bis 120 €"), Some(9_900));
+        assert_eq!(
+            parse_euro("81,98 USD mit 19 Prozent Einsparungen"),
+            Some(8_198)
+        );
     }
 }

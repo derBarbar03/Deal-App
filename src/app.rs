@@ -29,6 +29,7 @@ enum SourceFilter {
     Feeds,
     Watchlist,
     Keepa,
+    Eu,
 }
 
 pub struct DealApp {
@@ -314,6 +315,7 @@ impl DealApp {
                     SourceFilter::Feeds => "Deal-Feeds",
                     SourceFilter::Watchlist => "Merkliste",
                     SourceFilter::Keepa => "Keepa",
+                    SourceFilter::Eu => "EU-Preise",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.source_filter, SourceFilter::All, "Alle Quellen");
@@ -324,6 +326,7 @@ impl DealApp {
                         "Merkliste",
                     );
                     ui.selectable_value(&mut self.source_filter, SourceFilter::Keepa, "Keepa");
+                    ui.selectable_value(&mut self.source_filter, SourceFilter::Eu, "EU-Preise");
                 });
             ui.label("Mind.-Rabatt:");
             ui.add(egui::Slider::new(&mut self.min_view_discount, 0.0..=80.0).suffix(" %"))
@@ -345,6 +348,7 @@ impl DealApp {
                     SourceFilter::Feeds => d.kind == SourceKind::Feed,
                     SourceFilter::Watchlist => d.kind == SourceKind::Watchlist,
                     SourceFilter::Keepa => d.kind == SourceKind::Keepa,
+                    SourceFilter::Eu => d.kind == SourceKind::EuPrice,
                 };
                 let discount_ok = self.min_view_discount <= 0.0
                     || d.discount_pct.unwrap_or(0.0) >= self.min_view_discount as f64;
@@ -742,6 +746,23 @@ impl DealApp {
                 ui.horizontal(|ui| {
                     ui.label("Mindestabstand je Abruf");
                     ui.add(egui::Slider::new(&mut d.amazon_min_gap_secs, 15..=300).suffix(" s"));
+                });
+                ui.checkbox(
+                    &mut d.eu_compare,
+                    "Preise in anderen EU-Amazon-Shops vergleichen (fr, it, es, nl, be)",
+                )
+                .on_hover_text("Je Artikel höchstens einmal pro Tag; ein Abruf pro Shop.");
+                ui.horizontal(|ui| {
+                    ui.label("Melden ab");
+                    ui.add(egui::Slider::new(&mut d.eu_min_savings_pct, 5..=50).suffix(" %"));
+                    ui.label("und");
+                    ui.add(
+                        egui::DragValue::new(&mut d.eu_min_savings_eur)
+                            .range(0.0..=500.0)
+                            .speed(1.0)
+                            .suffix(" €"),
+                    );
+                    ui.label("Ersparnis");
                 });
                 ui.horizontal(|ui| {
                     ui.label("Ø zählt ab");
@@ -1248,6 +1269,14 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                             if d.kind == SourceKind::Feed
                                 && let Some(url) = &d.url
                                 && ui.button(RichText::new("Deal öffnen").strong()).clicked()
+                            {
+                                let _ = open::that(url);
+                            }
+                            if d.kind == SourceKind::EuPrice
+                                && let (Some(url), Some(m)) = (&d.url, &d.merchant)
+                                && ui
+                                    .button(RichText::new(format!("Bei {m} öffnen")).strong())
+                                    .clicked()
                             {
                                 let _ = open::that(url);
                             }
