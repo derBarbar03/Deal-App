@@ -16,6 +16,21 @@ const BLUE: Color32 = Color32::from_rgb(100, 160, 255);
 const MAX_LOG: usize = 300;
 const MAX_DEALS: usize = 500;
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn builds_search_queries() {
+        assert_eq!(
+            super::search_query("[Amazon] ASUS TUF Gaming 750W Bronze EVO Gaming Netzteil | Prime"),
+            "ASUS+TUF+Gaming+750W+Bronze+EVO+Gaming+Netzteil"
+        );
+        assert_eq!(
+            super::search_query("Samsung 990 Pro für 99,99€ (statt 149€)"),
+            "Samsung+990+Pro+f%C3%BCr"
+        );
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Deals,
@@ -1149,6 +1164,23 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                                 {
                                     let _ = open::that(k);
                                 }
+                                let q = search_query(&d.title);
+                                if ui
+                                    .button("Geizhals")
+                                    .on_hover_text("Preisvergleich bei Geizhals öffnen")
+                                    .clicked()
+                                {
+                                    let _ = open::that(format!("https://geizhals.de/?fs={q}"));
+                                }
+                                if ui
+                                    .button("idealo")
+                                    .on_hover_text("Preisvergleich bei idealo öffnen")
+                                    .clicked()
+                                {
+                                    let _ = open::that(format!(
+                                        "https://www.idealo.de/preisvergleich/MainSearchProductCategory.html?q={q}"
+                                    ));
+                                }
                                 if c.cfg.amazon_enabled
                                     && !c.on_watchlist
                                     && ui.button("Auf Merkliste").clicked()
@@ -1178,10 +1210,16 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
     action
 }
 
+/// Preis, durchgestrichener Vergleichspreis und Rabatt, darunter die Herkunft
+/// des Vergleichspreises.
 fn price_row(ui: &mut egui::Ui, d: &FoundDeal) {
     ui.horizontal_wrapped(|ui| {
         if let Some(p) = d.price {
             ui.label(RichText::new(eur(p)).size(22.0).strong().color(GREEN));
+        }
+        if let Some(r) = d.reference {
+            ui.label(RichText::new("statt").weak());
+            ui.label(RichText::new(eur(r)).size(16.0).strikethrough());
         }
         if let Some(x) = d.discount_pct
             && x > 0.0
@@ -1193,22 +1231,57 @@ fn price_row(ui: &mut egui::Ui, d: &FoundDeal) {
                     .color(if x >= 35.0 { RED } else { ORANGE }),
             );
         }
-        if let Some(r) = d.reference {
-            let mut s = format!("{} {}", d.reference_label, eur(r));
-            if let Some(p) = d.price
-                && p < r
-            {
-                s.push_str(&format!(" · spart {}", eur(r - p)));
-            }
-            ui.label(s);
-        }
-        if let Some(a180) = d.avg180 {
-            ui.label(RichText::new(format!("· Ø 180 Tage {}", eur(a180))).weak());
-        }
-        if let Some(min) = d.all_time_min {
-            ui.label(RichText::new(format!("· Tiefstpreis {}", eur(min))).weak());
+        if let (Some(p), Some(r)) = (d.price, d.reference)
+            && p < r
+        {
+            ui.label(format!("spart {}", eur(r - p)));
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let mut parts = Vec::new();
+        if d.reference.is_some() {
+            parts.push(format!("Vergleich: {}", d.reference_label));
+        } else if d.price.is_some() {
+            parts.push("kein Vergleichspreis bekannt".to_string());
+        }
+        if let Some(a180) = d.avg180 {
+            parts.push(format!("Ø 180 Tage {}", eur(a180)));
+        }
+        if let Some(min) = d.all_time_min {
+            parts.push(format!("Tiefstpreis {}", eur(min)));
+        }
+        if !parts.is_empty() {
+            ui.label(RichText::new(parts.join(" · ")).weak().small());
+        }
+    });
+}
+
+/// Suchbegriff für Preisvergleiche: Titel ohne Händler-/Preis-Zusätze, gekürzt.
+fn search_query(title: &str) -> String {
+    let cleaned: String = title
+        .split(['|', '(', '–'])
+        .next()
+        .unwrap_or(title)
+        .replace("[Amazon]", "")
+        .replace("[DEMO]", "");
+    let words: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| !w.starts_with('[') && !w.contains('€') && !w.contains('$'))
+        .take(8)
+        .collect();
+    url_encode(&words.join(" "))
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {

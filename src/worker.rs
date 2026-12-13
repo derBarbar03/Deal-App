@@ -688,6 +688,9 @@ impl Worker {
                     }
                 }
                 d.verified_live = true;
+                if let Some((lp, label)) = &page.list_price {
+                    d.offer_reference(*lp, label);
+                }
                 d.seller = page.seller.clone();
                 if d.image_url.is_none() {
                     d.image_url = page.image.clone();
@@ -780,9 +783,14 @@ impl Worker {
                         d.is_all_time_low = before.min.is_some_and(|m| p < m);
                         d.recompute_discount();
                     }
+                    // Ausgelöst wird nur über Wunschpreis oder eigene Messungen;
+                    // Amazons Streichpreis dient lediglich der Anzeige.
                     let big_drop = d
                         .discount_pct
                         .is_some_and(|x| x >= self.cfg.min_discount_pct as f64);
+                    if let Some((lp, label)) = &page.list_price {
+                        d.offer_reference(*lp, label);
+                    }
                     if (d.target_reached || big_drop) && self.is_new(&d) {
                         self.report(vec![d]);
                     }

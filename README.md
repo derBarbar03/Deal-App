@@ -24,6 +24,18 @@ reddit sperrt Zugriffe aus Rechenzentren. Die reddit-Quelle wurde deshalb nur mi
 4. Merklisten-Artikel werden etwa stündlich auf amazon.de abgerufen. Die App baut daraus einen eigenen Preisverlauf auf und meldet sich bei erreichtem Wunschpreis oder X % unter dem eigenen Durchschnitt.
 5. Ein Artikel wird innerhalb von 24 h quellenübergreifend nur einmal gemeldet, außer er wird nochmals günstiger.
 
+### Vergleichspreis („statt …“)
+
+Neben jedem Rabatt steht der Preis, mit dem verglichen wird, und darunter seine Herkunft. Rangfolge, die aussagekräftigste Quelle gewinnt:
+
+1. Keepa-Durchschnitt 90 Tage (aus mydealz-Beiträgen)
+2. Durchschnitt der eigenen Messungen (Merkliste)
+3. Preisvergleich laut Beitrag: idealo „nächster Händler“, „PVG“, „Vergleichspreis“, Geizhals/idealo-Angaben
+4. Amazon-Seite: niedrigster Preis der letzten 30 Tage, UVP oder Streichpreis
+5. UVP/„statt“ laut Beitrag
+
+Geizhals und idealo bieten keine frei nutzbare Schnittstelle. idealo blockiert automatische Abrufe, Geizhals vergibt Datenzugang nur über ein Partnerprogramm. Die App liest deshalb nur die Preisvergleichs-Angaben in den Beiträgen und bietet je Deal Buttons, um ihn bei Geizhals bzw. idealo im Browser zu öffnen.
+
 ### Hinweis zu Amazon
 
 Laut Amazon-AGB sind automatisierte Abrufe nicht erlaubt. Bei zu vielen Abrufen zeigt Amazon eine Bot-Prüfung. Die App

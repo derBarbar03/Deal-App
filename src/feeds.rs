@@ -397,8 +397,6 @@ static RE_PRICE_TITLE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_ANY_PRICE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d[\d.]*,\d{2})\s*€").unwrap());
-static RE_STATT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)statt\s*(\d[\d.]*(?:,\d{1,2})?)\s*(?:€|euro)").unwrap());
 static RE_KEEPA_AVG90: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(Amazon|Neu)\s*[–-]\s*Durchschnitt:\s*€\s*([\d.,]+)\s*letzte 90 Tage").unwrap()
 });
@@ -609,15 +607,56 @@ pub fn to_deal(
         {
             return Err(Reject::TooSmallDiscount);
         }
-    } else if let Some(statt) = RE_STATT
-        .captures(&entry.title)
-        .and_then(|c| parse_euro(&c[1]))
-    {
-        d.reference = Some(statt);
-        d.reference_label = "Streichpreis laut Beitrag".into();
+    } else if let Some((r, label)) = find_reference(&entry.title, &text, d.price) {
+        d.reference = Some(r);
+        d.reference_label = label.into();
         d.recompute_discount();
     }
     Ok(d)
+}
+
+/// Vergleichspreise im Beitrag, nach Zuverlässigkeit geordnet:
+/// (Muster, Bezeichnung, nur im Titel suchen).
+static REFERENCE_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    const P: &str = r"(\d[\d.]*(?:,\d{1,2})?)\s*(?:€|EUR|Euro)";
+    [
+        (
+            format!(r"Nächstes erfasstes Angebot[^:]{{0,60}}:\s*{P}"),
+            "nächster Händler (idealo)",
+        ),
+        (
+            format!(r"(?i)\bPVG\b[^0-9€\n]{{0,30}}{P}"),
+            "Preisvergleich laut Beitrag",
+        ),
+        (
+            format!(r"(?i)Vergleichspreis[^0-9€\n]{{0,30}}{P}"),
+            "Vergleichspreis laut Beitrag",
+        ),
+        (
+            format!(r"(?i)(?:idealo|geizhals)(?:[^0-9€\n.]|\.de){{0,40}}{P}"),
+            "Preisvergleich laut Beitrag",
+        ),
+        (
+            format!(r"(?i)\bUVP\b[^0-9€\n]{{0,15}}{P}"),
+            "UVP laut Beitrag",
+        ),
+        (format!(r"(?i)\bstatt\s*{P}"), "Streichpreis laut Beitrag"),
+    ]
+    .into_iter()
+    .map(|(re, label)| (Regex::new(&re).expect("gültiges Muster"), label))
+    .collect()
+});
+
+/// Ersten plausiblen Vergleichspreis (höher als der Deal-Preis) finden.
+pub fn find_reference(title: &str, text: &str, price: Option<i64>) -> Option<(i64, &'static str)> {
+    REFERENCE_PATTERNS.iter().find_map(|(re, label)| {
+        [title, text].iter().find_map(|t| {
+            re.captures_iter(t)
+                .filter_map(|c| parse_euro(&c[1]))
+                .find(|r| price.is_none_or(|p| *r as f64 > p as f64 * 1.01))
+                .map(|r| (r, *label))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -743,6 +782,35 @@ mod tests {
             short.pending_link.as_deref(),
             Some("https://amzn.to/3abcDEF")
         );
+    }
+
+    #[test]
+    fn finds_reference_prices_in_posts() {
+        let idealo = "• Günstigstes erfasstes idealo-Angebot inkl. Versand: 265,69\u{a0}€ bei Amazon.<br />\
+            • Nächstes erfasstes Angebot eines anderen Händlers inkl. Versand: 339,99\u{a0}€ bei mediamarkt.de.";
+        assert_eq!(
+            find_reference("", idealo, Some(26_569)),
+            Some((33_999, "nächster Händler (idealo)"))
+        );
+        assert_eq!(
+            find_reference("", "UVP: 144,99 € PVG: 124,52 € Highlights", Some(9_999)),
+            Some((12_452, "Preisvergleich laut Beitrag"))
+        );
+        assert_eq!(
+            find_reference("", "Der PVG liegt derzeit bei 62,98€.", Some(4_999)),
+            Some((6_298, "Preisvergleich laut Beitrag"))
+        );
+        assert_eq!(
+            find_reference("", "Bei Idealo sind 112.05€ bei Galaxus.", Some(8_999)),
+            Some((11_205, "Preisvergleich laut Beitrag"))
+        );
+        assert_eq!(
+            find_reference("Monitor für 199,99€ (statt 279€)", "", Some(19_999)),
+            Some((27_900, "Streichpreis laut Beitrag"))
+        );
+        // Vergleichspreis nicht höher als der Deal-Preis -> ignorieren.
+        assert_eq!(find_reference("", "PVG: 50,00 €", Some(6_000)), None);
+        assert_eq!(find_reference("", "kein Vergleich", Some(6_000)), None);
     }
 
     #[test]

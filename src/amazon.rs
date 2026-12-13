@@ -24,6 +24,9 @@ pub struct AmazonPage {
     pub no_buybox: bool,
     /// Text des Verfügbarkeitsfelds.
     pub availability: String,
+    /// Von Amazon angezeigter Vergleichspreis (Streichpreis, UVP oder
+    /// niedrigster Preis der letzten 30 Tage) mit Bezeichnung.
+    pub list_price: Option<(i64, String)>,
     /// Seite als HTML, falls kein Preis gefunden wurde (zur Diagnose).
     pub debug_html: Option<String>,
 }
@@ -145,6 +148,26 @@ static SELLERS: LazyLock<Vec<Selector>> = LazyLock::new(|| {
     .collect()
 });
 static IMAGE: LazyLock<Selector> = LazyLock::new(|| sel("#landingImage"));
+/// Durchgestrichene Vergleichspreise im Preisbereich.
+static LIST_PRICES: LazyLock<Vec<Selector>> = LazyLock::new(|| {
+    [
+        "#corePriceDisplay_desktop_feature_div .basisPrice .a-offscreen",
+        "#corePriceDisplay_desktop_feature_div .a-text-price .a-offscreen",
+        "#corePrice_feature_div .a-text-price .a-offscreen",
+        "#corePrice_desktop .a-text-price .a-offscreen",
+        "#apex_desktop .a-text-price .a-offscreen",
+        "#listPrice",
+        "#priceblock_listprice",
+    ]
+    .iter()
+    .map(|s| sel(s))
+    .collect()
+});
+static PRICE_AREA: LazyLock<Selector> = LazyLock::new(|| {
+    sel(
+        "#corePriceDisplay_desktop_feature_div, #corePrice_feature_div, #corePrice_desktop, #apex_desktop",
+    )
+});
 static SEE_ALL_OFFERS: LazyLock<Selector> = LazyLock::new(|| {
     sel("#buybox-see-all-buying-choices, #buybox-see-all-buying-choices-announce")
 });
@@ -219,6 +242,26 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         || availability.contains("Currently unavailable")
         || availability.contains("nicht auf Lager");
     let no_buybox = doc.select(&SEE_ALL_OFFERS).next().is_some();
+    let list_price = price.and_then(|p| {
+        let lp = LIST_PRICES
+            .iter()
+            .flat_map(|s| doc.select(s))
+            .filter_map(|e| parse_euro(&text_of(e)))
+            .find(|lp| *lp > p)?;
+        let area = doc
+            .select(&PRICE_AREA)
+            .next()
+            .map(text_of)
+            .unwrap_or_default();
+        let label = if area.contains("30 Tage") || area.contains("30 Tagen") {
+            "niedrigster Preis 30 Tage (Amazon)"
+        } else if area.contains("UVP") || area.contains("Preisempf") {
+            "UVP laut Amazon"
+        } else {
+            "Streichpreis Amazon"
+        };
+        Some((lp, label.to_string()))
+    });
     let seller = SELLERS
         .iter()
         .flat_map(|s| doc.select(s))
@@ -241,6 +284,7 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         unavailable,
         no_buybox: price.is_none() && no_buybox,
         availability,
+        list_price,
         debug_html: (price.is_none() && !unavailable && !no_buybox).then(|| html.to_string()),
     })
 }
@@ -272,11 +316,35 @@ mod tests {
         let p = parse(PAGE).unwrap();
         assert_eq!(p.title.as_deref(), Some("Beispiel NVMe SSD 2TB"));
         assert_eq!(p.price, Some(114_999));
+        assert_eq!(
+            p.list_price,
+            Some((139_900, "Streichpreis Amazon".to_string()))
+        );
         assert!(p.available);
         assert_eq!(p.seller.as_deref(), Some("Amazon"));
         assert_eq!(
             p.image.as_deref(),
             Some("https://m.media-amazon.com/images/I/big.jpg")
+        );
+    }
+
+    #[test]
+    fn labels_amazon_reference_prices() {
+        let html = PAGE.replace(
+            r#"<span class="a-price a-text-price">"#,
+            r#"<span class="basisPrice">Niedrigster Preis in 30 Tagen: <span class="a-price a-text-price">"#,
+        );
+        assert_eq!(
+            parse(&html).unwrap().list_price.map(|l| l.1).as_deref(),
+            Some("niedrigster Preis 30 Tage (Amazon)")
+        );
+        let html = PAGE.replace(
+            r#"<span class="a-price a-text-price">"#,
+            r#"UVP: <span class="a-price a-text-price">"#,
+        );
+        assert_eq!(
+            parse(&html).unwrap().list_price.map(|l| l.1).as_deref(),
+            Some("UVP laut Amazon")
         );
     }
 

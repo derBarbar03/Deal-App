@@ -18,7 +18,12 @@ pub fn headline(deal: &FoundDeal) -> String {
         parts.push(format!("-{d:.0} %"));
     }
     match (deal.price, deal.reference) {
-        (Some(p), Some(r)) => parts.push(format!("{} statt {}", eur(p), eur(r))),
+        (Some(p), Some(r)) => parts.push(format!(
+            "{} statt {} ({})",
+            eur(p),
+            eur(r),
+            deal.reference_label
+        )),
         (Some(p), None) => parts.push(eur(p)),
         _ => {}
     }

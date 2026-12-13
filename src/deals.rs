@@ -153,6 +153,16 @@ impl FoundDeal {
         }
     }
 
+    /// Vergleichspreis übernehmen, wenn er aussagekräftiger ist als der bisherige.
+    pub fn offer_reference(&mut self, value: i64, label: &str) {
+        if self.reference.is_none() || reference_rank(label) > reference_rank(&self.reference_label)
+        {
+            self.reference = Some(value);
+            self.reference_label = label.to_string();
+            self.recompute_discount();
+        }
+    }
+
     /// Rabatt neu berechnen, falls Preis und Vergleichspreis bekannt sind.
     pub fn recompute_discount(&mut self) {
         self.discount_pct = match (self.price, self.reference) {
@@ -195,6 +205,27 @@ impl Reject {
             Reject::NoAsin => "keine ASIN",
             Reject::NotOnAmazonDe => "nicht auf Amazon.de",
         }
+    }
+}
+
+/// Aussagekraft eines Vergleichspreises (höher = besser).
+pub fn reference_rank(label: &str) -> u8 {
+    if label.starts_with("Ø 90") || label.contains("Keepa") {
+        5
+    } else if label.contains("eigene Messungen") {
+        4
+    } else if label.contains("idealo")
+        || label.contains("Preisvergleich")
+        || label.contains("Vergleichspreis")
+    {
+        3
+    } else if label.contains("(Amazon)")
+        || label.contains("laut Amazon")
+        || label.contains("Streichpreis Amazon")
+    {
+        2
+    } else {
+        1
     }
 }
 
