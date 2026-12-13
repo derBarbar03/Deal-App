@@ -18,6 +18,14 @@ pub struct AmazonPage {
     pub available: bool,
     pub seller: Option<String>,
     pub image: Option<String>,
+    /// Amazon meldet den Artikel ausdrücklich als nicht verfügbar.
+    pub unavailable: bool,
+    /// Kein Preis im Warenkorb-Feld, nur "Alle Angebote ansehen".
+    pub no_buybox: bool,
+    /// Text des Verfügbarkeitsfelds.
+    pub availability: String,
+    /// Seite als HTML, falls kein Preis gefunden wurde (zur Diagnose).
+    pub debug_html: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +145,9 @@ static SELLERS: LazyLock<Vec<Selector>> = LazyLock::new(|| {
     .collect()
 });
 static IMAGE: LazyLock<Selector> = LazyLock::new(|| sel("#landingImage"));
+static SEE_ALL_OFFERS: LazyLock<Selector> = LazyLock::new(|| {
+    sel("#buybox-see-all-buying-choices, #buybox-see-all-buying-choices-announce")
+});
 static RE_ASIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:/dp/|/gp/product/|/gp/aw/d/|/product/|^)([A-Z0-9]{10})(?:[/?#]|$)").unwrap()
 });
@@ -204,8 +215,10 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         .next()
         .map(text_of)
         .unwrap_or_default();
-    let unavailable =
-        availability.contains("nicht verfügbar") || availability.contains("Currently unavailable");
+    let unavailable = availability.contains("nicht verfügbar")
+        || availability.contains("Currently unavailable")
+        || availability.contains("nicht auf Lager");
+    let no_buybox = doc.select(&SEE_ALL_OFFERS).next().is_some();
     let seller = SELLERS
         .iter()
         .flat_map(|s| doc.select(s))
@@ -225,6 +238,10 @@ pub fn parse(html: &str) -> Result<AmazonPage, AmazonError> {
         available: !unavailable && price.is_some(),
         seller,
         image,
+        unavailable,
+        no_buybox: price.is_none() && no_buybox,
+        availability,
+        debug_html: (price.is_none() && !unavailable && !no_buybox).then(|| html.to_string()),
     })
 }
 
@@ -275,6 +292,27 @@ mod tests {
         let p = parse(&html).unwrap();
         assert_eq!(p.price, None);
         assert!(!p.available);
+        assert!(p.unavailable);
+        assert!(p.debug_html.is_none());
+
+        // Kein Preis, keine Hinweise -> Seite für die Diagnose behalten.
+        let html = PAGE
+            .replace(r#"<span class="a-offscreen">1.149,99 €</span>"#, "")
+            .replace(r#"<span class="a-price-whole">1.149,</span>"#, "");
+        let p = parse(&html).unwrap();
+        assert_eq!(p.price, None);
+        assert!(!p.unavailable && !p.no_buybox);
+        assert!(p.debug_html.is_some());
+
+        // Nur Angebote anderer Händler.
+        let html = PAGE
+            .replace(r#"<span class="a-offscreen">1.149,99 €</span>"#, "")
+            .replace(r#"<span class="a-price-whole">1.149,</span>"#, "")
+            .replace(
+                "</body>",
+                r#"<a id="buybox-see-all-buying-choices">Alle Angebote ansehen</a></body>"#,
+            );
+        assert!(parse(&html).unwrap().no_buybox);
 
         let block = r#"<html><!-- To discuss automated access to Amazon data please contact api-services-support@amazon.com. -->
             <body>Klicke auf die Schaltfläche unten, um mit dem Einkauf fortzufahren</body></html>"#;

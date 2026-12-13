@@ -35,6 +35,8 @@ pub struct FeedEntry {
 
 pub struct FeedClient {
     agent: ureq::Agent,
+    /// reddit verlangt einen beschreibenden User-Agent.
+    reddit: ureq::Agent,
     /// Ohne Weiterleitungen, um nur das Ziel eines Links zu lesen.
     no_redirect: ureq::Agent,
 }
@@ -47,6 +49,15 @@ impl Default for FeedClient {
             .user_agent(ua)
             .build()
             .into();
+        let reddit: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(25)))
+            .user_agent(concat!(
+                "windows:de.dealapp:v",
+                env!("CARGO_PKG_VERSION"),
+                " (personal deal notifier)"
+            ))
+            .build()
+            .into();
         let no_redirect: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .user_agent(ua)
@@ -55,14 +66,50 @@ impl Default for FeedClient {
             .http_status_as_error(false)
             .build()
             .into();
-        Self { agent, no_redirect }
+        Self {
+            agent,
+            reddit,
+            no_redirect,
+        }
     }
 }
 
 impl FeedClient {
     pub fn fetch(&self, url: &str) -> Result<Vec<FeedEntry>, String> {
-        let mut resp = self
-            .agent
+        if url.contains("reddit.com/") {
+            return self.fetch_reddit(url);
+        }
+        self.fetch_with(&self.agent, url)
+    }
+
+    /// reddit: nacheinander JSON-Schnittstelle, RSS und old.reddit.com versuchen.
+    fn fetch_reddit(&self, url: &str) -> Result<Vec<FeedEntry>, String> {
+        let mut errors = Vec::new();
+        for candidate in reddit_candidates(url) {
+            let res = if candidate.contains(".json") {
+                self.get_bytes(&self.reddit, &candidate)
+                    .and_then(|b| parse_reddit_json(&b))
+            } else {
+                self.fetch_with(&self.reddit, &candidate)
+            };
+            match res {
+                Ok(entries) => return Ok(entries),
+                Err(e) => errors.push(format!("{candidate}: {e}")),
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Err(format!(
+            "alle Varianten fehlgeschlagen – {}",
+            errors.join(" | ")
+        ))
+    }
+
+    fn fetch_with(&self, agent: &ureq::Agent, url: &str) -> Result<Vec<FeedEntry>, String> {
+        parse(&self.get_bytes(agent, url)?)
+    }
+
+    fn get_bytes(&self, agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
+        let mut resp = agent
             .get(url)
             .header(
                 "Accept",
@@ -85,7 +132,7 @@ impl FeedClient {
             .limit(20 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| e.to_string())?;
-        parse(&bytes)
+        Ok(bytes)
     }
 
     /// ASIN eines mydealz-Beitrags über dessen Weiterleitungslink ermitteln,
@@ -108,6 +155,88 @@ impl FeedClient {
         let location = resp.headers().get("location")?.to_str().ok()?;
         find_amazon_link(&percent_decode(location)).map(|l| l.asin)
     }
+}
+
+/// Abruf-Varianten für einen reddit-Feed: JSON, RSS wie angegeben, old.reddit.com.
+pub fn reddit_candidates(url: &str) -> Vec<String> {
+    let base = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches(".rss")
+        .trim_end_matches('/')
+        .trim_end_matches(".json")
+        .to_string();
+    let rss = if url.contains(".rss") {
+        url.to_string()
+    } else {
+        format!("{base}/.rss")
+    };
+    vec![
+        format!("{base}.json?limit=50&raw_json=1"),
+        rss.clone(),
+        rss.replacen("://www.reddit.com", "://old.reddit.com", 1),
+    ]
+}
+
+#[derive(serde::Deserialize)]
+struct RedditListing {
+    data: RedditListingData,
+}
+
+#[derive(serde::Deserialize)]
+struct RedditListingData {
+    children: Vec<RedditChild>,
+}
+
+#[derive(serde::Deserialize)]
+struct RedditChild {
+    data: RedditPost,
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct RedditPost {
+    name: String,
+    title: String,
+    author: String,
+    url: Option<String>,
+    permalink: String,
+    created_utc: f64,
+    thumbnail: Option<String>,
+    selftext_html: Option<String>,
+    subreddit: String,
+}
+
+/// reddit-JSON-Listing (`…/new.json`) in Feed-Einträge umwandeln.
+pub fn parse_reddit_json(bytes: &[u8]) -> Result<Vec<FeedEntry>, String> {
+    let listing: RedditListing =
+        serde_json::from_slice(bytes).map_err(|e| format!("Keine gültige reddit-Antwort: {e}"))?;
+    Ok(listing
+        .data
+        .children
+        .into_iter()
+        .map(|c| {
+            let p = c.data;
+            let mut html = String::new();
+            if let Some(u) = &p.url {
+                html.push_str(&format!(r#"<a href="{u}">[link]</a> "#));
+            }
+            html.push_str(p.selftext_html.as_deref().unwrap_or_default());
+            FeedEntry {
+                guid: p.name,
+                title: clean_title(&p.title),
+                link: Some(format!("https://www.reddit.com{}", p.permalink)),
+                published: Some(p.created_utc as i64),
+                merchant: None,
+                merchant_price: None,
+                image: p.thumbnail.filter(|t| t.starts_with("http")),
+                categories: vec![p.subreddit],
+                authors: vec![normalize_author(&p.author)],
+                html,
+            }
+        })
+        .collect())
 }
 
 /// Beitrags-ID aus einem mydealz-Link ("…/deals/titel-2894025").
@@ -614,6 +743,36 @@ mod tests {
             short.pending_link.as_deref(),
             Some("https://amzn.to/3abcDEF")
         );
+    }
+
+    #[test]
+    fn reddit_json_and_fallback_urls() {
+        assert_eq!(
+            reddit_candidates("https://www.reddit.com/r/dropperdeals/new/.rss"),
+            vec![
+                "https://www.reddit.com/r/dropperdeals/new.json?limit=50&raw_json=1",
+                "https://www.reddit.com/r/dropperdeals/new/.rss",
+                "https://old.reddit.com/r/dropperdeals/new/.rss",
+            ]
+        );
+        let json = r#"{"kind":"Listing","data":{"children":[{"kind":"t3","data":{
+            "name":"t3_abc123","title":"Example 2TB NVMe SSD - $99.99 (38% off)","author":"thedealsguybot",
+            "url":"https://www.amazon.com/dp/B0CXAMPLE1","permalink":"/r/dropperdeals/comments/abc123/x/",
+            "created_utc":1797150000.0,"thumbnail":"https://b.thumbs.redditmedia.com/x.jpg",
+            "selftext_html":null,"subreddit":"dropperdeals","over_18":false}},
+            {"kind":"t3","data":{"name":"t3_x","title":"t","author":"other","permalink":"/r/x/","created_utc":1.0,"thumbnail":"self"}}]}}"#;
+        let entries = parse_reddit_json(json.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 2);
+        let e = &entries[0];
+        assert_eq!(e.authors, vec!["thedealsguybot"]);
+        assert_eq!(
+            e.link.as_deref(),
+            Some("https://www.reddit.com/r/dropperdeals/comments/abc123/x/")
+        );
+        assert_eq!(find_amazon_link(&e.html).unwrap().asin, "B0CXAMPLE1");
+        assert_eq!(entries[1].image, None);
+        let d = to_deal(e, "r/dropperdeals", &Config::default(), 1797150000 + 3600).unwrap();
+        assert!(d.needs_de_check);
     }
 
     #[test]

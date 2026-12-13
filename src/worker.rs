@@ -609,11 +609,23 @@ impl Worker {
             Ok(page) => {
                 let feed_price = d.price;
                 match page.price {
+                    None if page.unavailable || page.no_buybox || d.needs_de_check => {
+                        let why = if page.unavailable {
+                            format!("bei Amazon nicht verfügbar: „{}“", page.availability)
+                        } else if page.no_buybox {
+                            "bei Amazon nur Angebote anderer Händler".into()
+                        } else {
+                            "kein Preis auf amazon.de gefunden".into()
+                        };
+                        self.save_debug_page(&asin, &page);
+                        self.out
+                            .log(Level::Info, format!("Verworfen ({why}): {}", d.title));
+                        return;
+                    }
                     None => {
-                        self.out.log(
-                            Level::Info,
-                            format!("Verworfen (bei Amazon nicht verfügbar): {}", d.title),
-                        );
+                        // Seitenaufbau unbekannt: lieber ungeprüft melden.
+                        self.save_debug_page(&asin, &page);
+                        self.report(vec![d]);
                         return;
                     }
                     Some(p) if d.needs_de_check => {
@@ -708,6 +720,24 @@ impl Worker {
         }
     }
 
+    /// Amazon-Seite ohne erkennbaren Preis zur Diagnose speichern.
+    fn save_debug_page(&self, asin: &str, page: &crate::amazon::AmazonPage) {
+        let Some(html) = &page.debug_html else {
+            return;
+        };
+        let dir = Config::dir().join("debug");
+        let path = dir.join(format!("amazon_{asin}.html"));
+        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, html).is_ok() {
+            self.out.log(
+                Level::Warn,
+                format!(
+                    "Kein Preis auf amazon.de/dp/{asin} erkannt – Seite gespeichert: {}",
+                    path.display()
+                ),
+            );
+        }
+    }
+
     fn check_watch(&mut self, asin: &str) {
         let now = unix_now();
         let target = self
@@ -718,6 +748,7 @@ impl Worker {
             .and_then(|w| w.target);
         match self.amazon_fetch(asin) {
             Ok(page) => {
+                self.save_debug_page(asin, &page);
                 let before = self.store.stats(asin, now, now).unwrap_or_default();
                 let _ = self.store.record_check(
                     asin,
