@@ -83,6 +83,16 @@ pub struct FoundDeal {
     pub warehouse_comment: Option<String>,
     #[serde(default)]
     pub demo: bool,
+    /// Zusatzinfo der Quelle, z. B. "Preis laut Quelle: $99.99".
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Artikel stammt aus einem ausländischen Amazon-Shop und darf nur mit
+    /// geprüftem amazon.de-Preis gemeldet werden.
+    #[serde(default)]
+    pub needs_de_check: bool,
+    /// Noch aufzulösender Amazon-Kurzlink.
+    #[serde(default, skip_serializing)]
+    pub pending_link: Option<String>,
 }
 
 fn default_reference_label() -> String {
@@ -118,6 +128,9 @@ impl FoundDeal {
             lightning_end: None,
             warehouse_comment: None,
             demo: false,
+            note: None,
+            needs_de_check: false,
+            pending_link: None,
         }
     }
 
@@ -161,6 +174,9 @@ pub enum Reject {
     NotAmazon,
     TooOld,
     Category,
+    Author,
+    NoAsin,
+    NotOnAmazonDe,
 }
 
 impl Reject {
@@ -175,6 +191,9 @@ impl Reject {
             Reject::NotAmazon => "nicht Amazon",
             Reject::TooOld => "zu alt",
             Reject::Category => "andere Kategorie",
+            Reject::Author => "anderer Autor",
+            Reject::NoAsin => "keine ASIN",
+            Reject::NotOnAmazonDe => "nicht auf Amazon.de",
         }
     }
 }

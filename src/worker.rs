@@ -27,6 +27,8 @@ const AMAZON_PAUSE_MIN: Duration = Duration::from_secs(30 * 60);
 const AMAZON_PAUSE_MAX: Duration = Duration::from_secs(4 * 3600);
 /// Mindestzeitraum der eigenen Messungen, bevor deren Durchschnitt zählt.
 const WATCH_MIN_SPAN_SECS: i64 = 12 * 3600;
+/// Höchstzahl wartender Amazon-Nachprüfungen.
+const MAX_VERIFY_QUEUE: usize = 300;
 
 pub enum Command {
     UpdateConfig(Config),
@@ -219,8 +221,10 @@ impl Worker {
                 if feeds_changed {
                     self.feeds_next = Instant::now();
                 }
-                if !self.cfg.amazon_enabled || !self.cfg.verify_feed_deals {
-                    self.flush_verify_queue("Amazon-Nachprüfung ausgeschaltet");
+                if !self.cfg.amazon_enabled {
+                    self.flush_verify_queue("Amazon-Abfrage ausgeschaltet", true);
+                } else if !self.cfg.verify_feed_deals {
+                    self.flush_verify_queue("Amazon-Nachprüfung ausgeschaltet", false);
                 }
             }
             Command::PollNow => {
@@ -395,6 +399,10 @@ impl Worker {
                 if seen_keys.contains(&key) || self.store.key_known(&key).unwrap_or(false) {
                     continue;
                 }
+                if !feeds::matches_authors(entry, &feed.authors) {
+                    *rejects.entry(Reject::Author).or_default() += 1;
+                    continue;
+                }
                 if !feeds::matches_categories(entry, &feed.categories) {
                     *rejects.entry(Reject::Category).or_default() += 1;
                     continue;
@@ -402,8 +410,14 @@ impl Worker {
                 match feeds::to_deal(entry, &feed.name, &self.cfg, now) {
                     Ok(mut d) => {
                         seen_keys.insert(key);
-                        if d.asin.is_empty() && d.merchant.as_deref() == Some("Amazon") {
+                        if d.asin.is_empty()
+                            && (d.pending_link.is_some() || d.merchant.as_deref() == Some("Amazon"))
+                        {
                             d.asin = self.resolve_asin(&d).unwrap_or_default();
+                        }
+                        if d.needs_de_check && d.asin.is_empty() {
+                            *rejects.entry(Reject::NoAsin).or_default() += 1;
+                            continue;
                         }
                         if self.is_new(&d) {
                             candidates.push(d);
@@ -415,11 +429,27 @@ impl Worker {
         }
 
         let verify = self.cfg.amazon_enabled && self.cfg.verify_feed_deals && !self.amazon_paused();
-        let (to_verify, ready): (Vec<_>, Vec<_>) = candidates
-            .into_iter()
-            .partition(|d| verify && !d.asin.is_empty());
+        let mut to_verify = Vec::new();
+        let mut ready = Vec::new();
+        for d in candidates {
+            if d.needs_de_check {
+                // Artikel aus ausländischen Amazon-Shops nur mit amazon.de-Preis melden.
+                if self.cfg.amazon_enabled {
+                    to_verify.push(d);
+                } else {
+                    *rejects.entry(Reject::NotOnAmazonDe).or_default() += 1;
+                }
+            } else if verify && !d.asin.is_empty() {
+                to_verify.push(d);
+            } else {
+                ready.push(d);
+            }
+        }
         let queued = to_verify.len();
         self.verify_queue.extend(to_verify);
+        while self.verify_queue.len() > MAX_VERIFY_QUEUE {
+            self.verify_queue.pop_front();
+        }
 
         self.out.log(
             Level::Info,
@@ -447,16 +477,20 @@ impl Worker {
         }
     }
 
-    /// ASIN eines Feed-Beitrags über den mydealz-Weiterleitungslink ermitteln.
+    /// ASIN eines Feed-Beitrags ermitteln: über einen Amazon-Kurzlink oder den
+    /// mydealz-Weiterleitungslink (jeweils nur das Weiterleitungsziel).
     fn resolve_asin(&mut self, d: &FoundDeal) -> Option<String> {
         if let Some(cached) = self.asin_cache.get(&d.key) {
             return cached.clone();
         }
-        let asin = d.url.as_deref().and_then(|u| {
-            feeds::mydealz_thread_id(u)?;
-            std::thread::sleep(Duration::from_millis(300));
-            self.feed_client.resolve_mydealz_asin(u)
-        });
+        std::thread::sleep(Duration::from_millis(300));
+        let asin = match &d.pending_link {
+            Some(short) => self.feed_client.resolve_short_link(short),
+            None => d.url.as_deref().and_then(|u| {
+                feeds::mydealz_thread_id(u)?;
+                self.feed_client.resolve_mydealz_asin(u)
+            }),
+        };
         if self.asin_cache.len() > 5000 {
             self.asin_cache.clear();
         }
@@ -527,27 +561,46 @@ impl Worker {
                         "Amazon verlangt eine Bot-Prüfung – Amazon-Abfragen pausieren {mins} Min."
                     ),
                 );
-                self.flush_verify_queue("Amazon pausiert");
+                self.flush_verify_queue("Amazon pausiert", false);
             }
             Err(_) => {}
         }
         res
     }
 
-    /// Wartende Feed-Deals ungeprüft melden.
-    fn flush_verify_queue(&mut self, reason: &str) {
+    /// Wartende Feed-Deals ungeprüft melden. Deals aus ausländischen Shops
+    /// bleiben in der Warteschlange (oder werden mit `drop_de_checks` verworfen),
+    /// da sie nur mit amazon.de-Preis gemeldet werden.
+    fn flush_verify_queue(&mut self, reason: &str, drop_de_checks: bool) {
         if self.verify_queue.is_empty() {
             return;
         }
-        let pending: Vec<_> = self.verify_queue.drain(..).collect();
-        self.out.log(
-            Level::Info,
-            format!(
-                "{reason}: {} Deals werden ungeprüft gemeldet",
-                pending.len()
-            ),
-        );
-        self.report(pending);
+        let (de_checks, pending): (VecDeque<FoundDeal>, VecDeque<FoundDeal>) =
+            self.verify_queue.drain(..).partition(|d| d.needs_de_check);
+        let pending: Vec<FoundDeal> = pending.into();
+        if !pending.is_empty() {
+            self.out.log(
+                Level::Info,
+                format!(
+                    "{reason}: {} Deals werden ungeprüft gemeldet",
+                    pending.len()
+                ),
+            );
+            self.report(pending);
+        }
+        if drop_de_checks {
+            if !de_checks.is_empty() {
+                self.out.log(
+                    Level::Info,
+                    format!(
+                        "{reason}: {} Deals aus ausländischen Amazon-Shops verworfen",
+                        de_checks.len()
+                    ),
+                );
+            }
+        } else {
+            self.verify_queue = de_checks;
+        }
     }
 
     fn verify_feed_deal(&mut self, mut d: FoundDeal) {
@@ -562,6 +615,47 @@ impl Worker {
                             format!("Verworfen (bei Amazon nicht verfügbar): {}", d.title),
                         );
                         return;
+                    }
+                    Some(p) if d.needs_de_check => {
+                        if !self.cfg.price_in_range(p) {
+                            self.out.log(
+                                Level::Info,
+                                format!(
+                                    "Verworfen (amazon.de-Preis {} außerhalb der Preisgrenze): {}",
+                                    deals::eur(p),
+                                    d.title
+                                ),
+                            );
+                            return;
+                        }
+                        d.price = Some(p);
+                        // Vergleich mit eigenen Messungen, falls der Artikel auf der Merkliste steht.
+                        let now = unix_now();
+                        if let Ok(st) = self.store.stats(&asin, now, now)
+                            && st.samples >= self.cfg.watch_min_samples
+                        {
+                            d.reference = st.avg;
+                            d.reference_label =
+                                format!("Ø eigene Messungen ({} Werte)", st.samples);
+                            d.all_time_min = st.min;
+                        } else {
+                            d.reference = None;
+                        }
+                        if page.title.is_some() {
+                            d.note = Some(match d.note.take() {
+                                Some(n) => format!(
+                                    "{n} · Titel auf amazon.de: {}",
+                                    page.title.clone().unwrap_or_default()
+                                ),
+                                None => format!(
+                                    "Titel auf amazon.de: {}",
+                                    page.title.clone().unwrap_or_default()
+                                ),
+                            });
+                        }
+                        if !self.is_new(&d) {
+                            return;
+                        }
                     }
                     Some(p) => {
                         if let Some(fp) = feed_price
@@ -590,7 +684,20 @@ impl Worker {
                 d.seen_at = unix_now();
                 self.report(vec![d]);
             }
-            // Bei Fehlern lieber ungeprüft melden als einen Deal verpassen.
+            // Deals aus ausländischen Shops: ohne amazon.de-Preis keine Meldung.
+            Err(AmazonError::Blocked) if d.needs_de_check => {
+                self.verify_queue.push_front(d);
+            }
+            Err(e) if d.needs_de_check => {
+                let why = if e == AmazonError::NotFound {
+                    "nicht auf Amazon.de erhältlich".to_string()
+                } else {
+                    e.to_string()
+                };
+                self.out
+                    .log(Level::Info, format!("Verworfen ({why}): {}", d.title));
+            }
+            // Sonst lieber ungeprüft melden als einen Deal verpassen.
             Err(e) => {
                 if e != AmazonError::Blocked {
                     self.out

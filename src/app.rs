@@ -600,7 +600,14 @@ impl DealApp {
                 let mut remove = None;
                 for (i, f) in d.feeds.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.enabled, &f.name).on_hover_text(&f.url);
+                        let mut hover = f.url.clone();
+                        if !f.authors.is_empty() {
+                            hover.push_str(&format!("\nNur Autoren: {}", f.authors.join(", ")));
+                        }
+                        if !f.categories.is_empty() {
+                            hover.push_str(&format!("\nNur Kategorien: {}", f.categories.join(", ")));
+                        }
+                        ui.checkbox(&mut f.enabled, &f.name).on_hover_text(hover);
                         if ui.small_button("✕").clicked() {
                             remove = Some(i);
                         }
@@ -632,6 +639,7 @@ impl DealApp {
                             url: self.new_feed_url.trim().into(),
                             enabled: true,
                             categories: Vec::new(),
+                            authors: Vec::new(),
                         });
                         self.new_feed_name.clear();
                         self.new_feed_url.clear();
@@ -1115,6 +1123,9 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                     badges(ui, c, d);
                     if let Some(w) = &d.warehouse_comment {
                         ui.label(RichText::new(w).italics().weak().small());
+                    }
+                    if let Some(n) = &d.note {
+                        ui.label(RichText::new(n).weak().small());
                     }
                     ui.horizontal(|ui| {
                         if d.demo {

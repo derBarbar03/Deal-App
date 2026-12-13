@@ -69,6 +69,9 @@ pub struct FeedSource {
     /// Nur Beiträge dieser Feed-Kategorien (leer = alle), z. B. "Elektronik".
     #[serde(default)]
     pub categories: Vec<String>,
+    /// Nur Beiträge dieser Autoren (leer = alle), z. B. ein Deal-Bot auf reddit.
+    #[serde(default)]
+    pub authors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,7 +180,7 @@ impl Default for Config {
 }
 
 /// Aktuelle Format-Version der Einstellungen.
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {
@@ -186,6 +189,7 @@ pub fn default_feeds() -> Vec<FeedSource> {
         url: format!("https://www.mydealz.de/rss/gruppe/{slug}"),
         enabled,
         categories: Vec::new(),
+        authors: Vec::new(),
     };
     vec![
         // Alle neuen Deals (ca. 30 pro Stunde) – schnellste Quelle, auf
@@ -195,6 +199,15 @@ pub fn default_feeds() -> Vec<FeedSource> {
             url: "https://www.mydealz.de/rss/new".into(),
             enabled: true,
             categories: vec!["Elektronik".into(), "Gaming".into()],
+            authors: Vec::new(),
+        },
+        // Deal-Bot auf reddit; Artikel werden auf amazon.de nachgeprüft.
+        FeedSource {
+            name: "r/dropperdeals (thedealsguybot)".into(),
+            url: "https://www.reddit.com/r/dropperdeals/new/.rss".into(),
+            enabled: true,
+            categories: Vec::new(),
+            authors: vec!["thedealsguybot".into()],
         },
         mydealz("hardware", "Hardware", true),
         mydealz("grafikkarten", "Grafikkarten", true),
@@ -221,6 +234,7 @@ pub fn default_feeds() -> Vec<FeedSource> {
             url: "https://www.dealdoktor.de/feed/".into(),
             enabled: false,
             categories: Vec::new(),
+            authors: Vec::new(),
         },
     ]
 }
@@ -276,15 +290,14 @@ impl Config {
             self.demo_mode = false;
             self.keepa_enabled = !self.keepa_api_key.trim().is_empty();
         }
-        // Version 3: weitere Standard-Feeds, längeres Zeitfenster.
-        if self.config_version < 3 {
-            for f in default_feeds() {
-                if !self.feeds.iter().any(|x| x.url == f.url) {
-                    self.feeds.push(f);
-                }
-            }
-            if self.feed_max_age_hours <= 24 {
-                self.feed_max_age_hours = 48;
+        // Version 3: längeres Zeitfenster.
+        if self.config_version < 3 && self.feed_max_age_hours <= 24 {
+            self.feed_max_age_hours = 48;
+        }
+        // Jede neue Version: neu hinzugekommene Standard-Feeds ergänzen.
+        for f in default_feeds() {
+            if !self.feeds.iter().any(|x| x.url == f.url) {
+                self.feeds.push(f);
             }
         }
         self.config_version = CONFIG_VERSION;

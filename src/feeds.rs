@@ -4,6 +4,10 @@
 //! viele Amazon-Beiträge außerdem Keepa-Werte im Text ("Amazon – Durchschnitt:
 //! € 330.66 letzte 90 Tage"). Damit lässt sich der Rabatt gegenüber dem
 //! 90-Tage-Durchschnitt auch ohne eigenes Keepa-Abo berechnen.
+//!
+//! Atom-Feeds (z. B. reddit) werden ebenfalls gelesen. Links auf Amazon-Shops
+//! anderer Länder (amazon.com, amzn.to, …) liefern eine ASIN, deren Preis
+//! anschließend auf amazon.de geprüft werden muss.
 
 use crate::config::Config;
 use crate::deals::{FoundDeal, Reject, SourceKind, clean_title, parse_euro};
@@ -23,6 +27,8 @@ pub struct FeedEntry {
     pub merchant_price: Option<String>,
     pub image: Option<String>,
     pub categories: Vec<String>,
+    /// Autoren (ohne "/u/"-Präfix).
+    pub authors: Vec<String>,
     /// Beschreibung + Inhalt als HTML.
     pub html: String,
 }
@@ -58,9 +64,21 @@ impl FeedClient {
         let mut resp = self
             .agent
             .get(url)
-            .header("Accept", "application/rss+xml, application/xml, text/xml")
+            .header(
+                "Accept",
+                "application/rss+xml, application/atom+xml, application/xml, text/xml",
+            )
             .call()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(403) => {
+                    "Zugriff verweigert (403) – die Seite blockiert diesen Anschluss".to_string()
+                }
+                ureq::Error::StatusCode(404) => "Feed nicht gefunden (404)".to_string(),
+                ureq::Error::StatusCode(429) => {
+                    "Zu viele Anfragen (429) – nächster Versuch beim nächsten Durchlauf".to_string()
+                }
+                other => other.to_string(),
+            })?;
         let bytes = resp
             .body_mut()
             .with_config()
@@ -81,6 +99,14 @@ impl FeedClient {
             .ok()?;
         let location = resp.headers().get("location")?.to_str().ok()?;
         find_asin(&percent_decode(location))
+    }
+
+    /// Amazon-Kurzlink (amzn.to, amzn.eu, a.co) auflösen: liefert die ASIN aus
+    /// dem Weiterleitungsziel, ohne die Produktseite abzurufen.
+    pub fn resolve_short_link(&self, url: &str) -> Option<String> {
+        let resp = self.no_redirect.get(url).call().ok()?;
+        let location = resp.headers().get("location")?.to_str().ok()?;
+        find_amazon_link(&percent_decode(location)).map(|l| l.asin)
     }
 }
 
@@ -113,10 +139,67 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// RSS 2.0 oder Atom lesen.
 pub fn parse(bytes: &[u8]) -> Result<Vec<FeedEntry>, String> {
-    let channel =
-        rss::Channel::read_from(bytes).map_err(|e| format!("Kein gültiger RSS-Feed: {e}"))?;
-    Ok(channel.items().iter().map(entry_from_item).collect())
+    match rss::Channel::read_from(bytes) {
+        Ok(channel) => Ok(channel.items().iter().map(entry_from_item).collect()),
+        Err(rss_err) => match atom_syndication::Feed::read_from(bytes) {
+            Ok(feed) => Ok(feed.entries().iter().map(entry_from_atom).collect()),
+            Err(_) => Err(format!("Kein gültiger RSS-/Atom-Feed: {rss_err}")),
+        },
+    }
+}
+
+fn entry_from_atom(e: &atom_syndication::Entry) -> FeedEntry {
+    let mut html = e
+        .content()
+        .and_then(|c| c.value())
+        .unwrap_or_default()
+        .to_string();
+    if let Some(s) = e.summary() {
+        html.push('\n');
+        html.push_str(&s.value);
+    }
+    let link = e
+        .links()
+        .iter()
+        .find(|l| l.rel() == "alternate")
+        .or_else(|| e.links().first())
+        .map(|l| strip_tracking(l.href()));
+    let image = e
+        .extensions()
+        .get("media")
+        .and_then(|m| m.get("thumbnail"))
+        .and_then(|v| v.first())
+        .and_then(|x| x.attrs.get("url").cloned());
+    FeedEntry {
+        guid: e.id().to_string(),
+        title: clean_title(&e.title().value),
+        link,
+        published: Some(e.published().unwrap_or(e.updated()).timestamp()),
+        merchant: None,
+        merchant_price: None,
+        image: image.or_else(|| first_image(&html)),
+        categories: e
+            .categories()
+            .iter()
+            .map(|c| c.term().to_string())
+            .collect(),
+        authors: e
+            .authors()
+            .iter()
+            .map(|a| normalize_author(a.name()))
+            .collect(),
+        html,
+    }
+}
+
+/// "/u/Name" oder "u/Name" → "name".
+pub fn normalize_author(s: &str) -> String {
+    s.trim()
+        .trim_start_matches('/')
+        .trim_start_matches("u/")
+        .to_lowercase()
 }
 
 fn entry_from_item(item: &rss::Item) -> FeedEntry {
@@ -157,6 +240,14 @@ fn entry_from_item(item: &rss::Item) -> FeedEntry {
             .iter()
             .map(|c| c.name().trim().to_string())
             .collect(),
+        authors: item
+            .author()
+            .or_else(|| {
+                item.dublin_core_ext()
+                    .and_then(|dc| dc.creators().first().map(String::as_str))
+            })
+            .map(|a| vec![normalize_author(a)])
+            .unwrap_or_default(),
         html,
     }
 }
@@ -187,6 +278,18 @@ static RE_KEEPA_AVG180: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_KEEPA_MIN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(Amazon|Neu)\s*[–-]\s*Tiefster:\s*€\s*([\d.,]+)").unwrap());
+static RE_AMAZON_ANY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"amazon\.((?:com\.)?[a-z]{2,3}|co\.[a-z]{2})/(?:[^"'\s<>]*?/)?(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})"#,
+    )
+    .unwrap()
+});
+static RE_SHORT_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"https?://(?:amzn\.to|amzn\.eu|a\.co)/[^\s"'<>]+"#).unwrap());
+static RE_FOREIGN_PRICE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:[$£]|USD\s?|GBP\s?|CAD\s?)\s?\d[\d,]*(?:\.\d{1,2})?").unwrap()
+});
+static RE_PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,2})\s?%").unwrap());
 static RE_AMAZON_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bamazon(\.de)?\b(\.[a-z]{2,3})?").unwrap());
 
@@ -197,6 +300,40 @@ fn first_image(html: &str) -> Option<String> {
 /// Erste in Text/HTML gefundene amazon.de-ASIN.
 pub fn find_asin(html: &str) -> Option<String> {
     RE_ASIN.captures(html).map(|c| c[1].to_string())
+}
+
+/// Ein Amazon-Produktlink beliebiger Länder-Domain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AmazonLink {
+    /// Domain-Endung, z. B. "de", "com", "co.uk".
+    pub tld: String,
+    pub asin: String,
+}
+
+/// Erster Amazon-Produktlink im Text; amazon.de wird bevorzugt.
+pub fn find_amazon_link(html: &str) -> Option<AmazonLink> {
+    let links: Vec<AmazonLink> = RE_AMAZON_ANY
+        .captures_iter(html)
+        .map(|c| AmazonLink {
+            tld: c[1].to_string(),
+            asin: c[2].to_string(),
+        })
+        .collect();
+    links
+        .iter()
+        .find(|l| l.tld == "de")
+        .or(links.first())
+        .cloned()
+}
+
+/// Passt der Eintrag zum Autoren-Filter des Feeds (leer = alle)?
+pub fn matches_authors(entry: &FeedEntry, filter: &[String]) -> bool {
+    filter.is_empty()
+        || entry.authors.iter().any(|a| {
+            filter
+                .iter()
+                .any(|f| normalize_author(f) == normalize_author(a))
+        })
 }
 
 /// Keepa-Wert aus dem Beitragstext; "Amazon" hat Vorrang vor "Neu".
@@ -250,7 +387,21 @@ pub fn to_deal(
         return Err(Reject::TooOld);
     }
     let amazon = is_amazon_de(entry);
-    if cfg.feeds_only_amazon && !amazon {
+    // Link auf einen Amazon-Shop eines anderen Landes (oder Kurzlink): Der Artikel
+    // wird später auf amazon.de gesucht und nur mit deutschem Preis gemeldet.
+    let foreign = if amazon {
+        None
+    } else {
+        find_amazon_link(&entry.html)
+            .filter(|l| l.tld != "de")
+            .map(|l| (Some(l), None))
+            .or_else(|| {
+                RE_SHORT_LINK
+                    .find(&entry.html)
+                    .map(|m| (None, Some(m.as_str().to_string())))
+            })
+    };
+    if cfg.feeds_only_amazon && !amazon && foreign.is_none() {
         return Err(Reject::NotAmazon);
     }
     if !cfg.title_matches(&entry.title) {
@@ -268,6 +419,29 @@ pub fn to_deal(
         .or_else(|| amazon.then(|| "Amazon".to_string()));
     if amazon && let Some(asin) = find_asin(&entry.html) {
         d.asin = asin;
+    }
+    if let Some((link, short)) = foreign {
+        d.needs_de_check = true;
+        d.merchant = Some(match &link {
+            Some(l) => format!("Amazon.{}", l.tld),
+            None => "Amazon (Kurzlink)".into(),
+        });
+        if let Some(l) = link {
+            d.asin = l.asin;
+        }
+        d.pending_link = short;
+        // Preis/Rabatt der Quelle nur als Hinweis (andere Währung bzw. anderer Shop).
+        let mut note = Vec::new();
+        if let Some(p) = RE_FOREIGN_PRICE.find(&entry.title) {
+            note.push(format!("Preis laut Quelle: {}", p.as_str()));
+        }
+        if let Some(c) = RE_PERCENT.captures(&entry.title) {
+            note.push(format!("Rabatt laut Quelle: {} %", &c[1]));
+        }
+        if !note.is_empty() {
+            d.note = Some(note.join(" · "));
+        }
+        return Ok(d);
     }
 
     d.price = entry
@@ -389,6 +563,71 @@ mod tests {
         );
     }
 
+    const REDDIT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<category term="dropperdeals" label="r/dropperdeals"/><updated>2026-12-13T10:00:00+00:00</updated><id>/r/dropperdeals/new/.rss</id>
+<link rel="self" href="https://www.reddit.com/r/dropperdeals/new/.rss" type="application/atom+xml" /><title>newest submissions : dropperdeals</title>
+<entry><author><name>/u/thedealsguybot</name><uri>https://www.reddit.com/user/thedealsguybot</uri></author>
+<category term="dropperdeals" label="r/dropperdeals"/>
+<content type="html">&lt;table&gt;&lt;tr&gt;&lt;td&gt; submitted by &lt;a href=&quot;https://www.reddit.com/user/thedealsguybot&quot;&gt; /u/thedealsguybot &lt;/a&gt; &lt;br/&gt; &lt;span&gt;&lt;a href=&quot;https://www.amazon.com/dp/B0CXAMPLE1?tag=x&quot;&gt;[link]&lt;/a&gt;&lt;/span&gt;&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;</content>
+<id>t3_abc123</id><media:thumbnail url="https://b.thumbs.redditmedia.com/x.jpg" />
+<link href="https://www.reddit.com/r/dropperdeals/comments/abc123/example/" />
+<updated>2026-12-13T09:30:00+00:00</updated><published>2026-12-13T09:30:00+00:00</published>
+<title>Example 2TB NVMe SSD - $99.99 (38% off)</title></entry>
+<entry><author><name>/u/somebody</name></author>
+<content type="html">&lt;a href=&quot;https://amzn.to/3abcDEF&quot;&gt;[link]&lt;/a&gt;</content>
+<id>t3_def456</id><link href="https://www.reddit.com/r/dropperdeals/comments/def456/x/" />
+<updated>2026-12-13T09:00:00+00:00</updated><published>2026-12-13T09:00:00+00:00</published>
+<title>Some monitor $199</title></entry>
+</feed>"#;
+
+    #[test]
+    fn parses_reddit_atom_with_foreign_amazon_links() {
+        let entries = parse(REDDIT.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 2);
+        let e = &entries[0];
+        assert_eq!(e.authors, vec!["thedealsguybot"]);
+        assert_eq!(e.guid, "t3_abc123");
+        assert_eq!(
+            e.image.as_deref(),
+            Some("https://b.thumbs.redditmedia.com/x.jpg")
+        );
+        assert!(matches_authors(e, &["thedealsguybot".into()]));
+        assert!(matches_authors(e, &["/u/TheDealsGuyBot".into()]));
+        assert!(!matches_authors(&entries[1], &["thedealsguybot".into()]));
+
+        let cfg = Config::default();
+        let d = to_deal(e, "r/dropperdeals", &cfg, now()).unwrap();
+        assert!(d.needs_de_check);
+        assert_eq!(d.asin, "B0CXAMPLE1");
+        assert_eq!(d.merchant.as_deref(), Some("Amazon.com"));
+        assert_eq!(d.price, None, "Dollar-Preis wird nicht als Euro übernommen");
+        assert_eq!(
+            d.note.as_deref(),
+            Some("Preis laut Quelle: $99.99 · Rabatt laut Quelle: 38 %")
+        );
+
+        let short = to_deal(&entries[1], "r/dropperdeals", &cfg, now()).unwrap();
+        assert!(short.needs_de_check);
+        assert!(short.asin.is_empty());
+        assert_eq!(
+            short.pending_link.as_deref(),
+            Some("https://amzn.to/3abcDEF")
+        );
+    }
+
+    #[test]
+    fn finds_amazon_links_of_all_countries() {
+        let l = find_amazon_link(
+            r#"<a href="https://www.amazon.co.uk/Some-Item/dp/B0UK000001/ref=x">"#,
+        )
+        .unwrap();
+        assert_eq!((l.tld.as_str(), l.asin.as_str()), ("co.uk", "B0UK000001"));
+        let both = r#"https://www.amazon.com/dp/B0US000001 und https://www.amazon.de/gp/product/B0DE000001"#;
+        assert_eq!(find_amazon_link(both).unwrap().asin, "B0DE000001");
+        assert_eq!(find_amazon_link("keine Links"), None);
+    }
+
     #[test]
     fn mydealz_redirect_helpers() {
         assert_eq!(
@@ -460,6 +699,10 @@ mod live {
                     let mut stats: std::collections::HashMap<String, usize> = Default::default();
                     let mut accepted: Vec<FoundDeal> = Vec::new();
                     for e in &entries {
+                        if !matches_authors(e, &feed.authors) {
+                            *stats.entry("anderer Autor".into()).or_default() += 1;
+                            continue;
+                        }
                         if !matches_categories(e, &feed.categories) {
                             *stats.entry("andere Kategorie".into()).or_default() += 1;
                             continue;

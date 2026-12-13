@@ -6,12 +6,15 @@ Windows-Desktop-App in Rust, die **deutlich reduzierte PC-/Elektronik-Artikel be
 
 | Quelle | Kosten | Standard | Was sie liefert |
 |---|---|---|---|
+| **r/dropperdeals** (Bot `thedealsguybot`) | kostenlos | an | Preisstürze, die der Bot auf reddit postet. Die Links zeigen meist auf ausländische Amazon-Shops, deshalb sucht die App den Artikel per ASIN auf **amazon.de** und meldet ihn **nur mit dem deutschen Preis** (bzw. gar nicht, wenn er dort nicht erhältlich ist) |
 | **mydealz-Feeds** | kostenlos | an | Community-Deals aus den Gruppen Hardware, Grafikkarten, Prozessoren, Mainboards, RAM, SSD, Festplatten, Netzteile, PC-Zubehör, Computer. Viele Beiträge enthalten Keepa-Werte (Ø 90/180 Tage, Tiefstpreis), daraus berechnet die App den Rabatt |
 | **Amazon direkt** (experimentell) | kostenlos | an | Preise direkt von der Produktseite: für die **Merkliste** (eigener Preisverlauf, Wunschpreis) und zur **Nachprüfung** von Feed-Deals vor der Meldung |
 | Weitere RSS-Feeds | kostenlos | aus | Beliebige RSS-Feeds lassen sich hinzufügen (DealDoktor ist vorkonfiguriert, liefert aber überwiegend Nicht-PC-Deals) |
 | Keepa-API | ab ca. 49 €/Monat | aus | Kategorie-weite Preissturz-Erkennung mit vollständigem Preisverlauf |
 
-Nicht nutzbar (getestet): camelcamelcamel (Cloudflare-Sperre für Programme), r/dropperdeals (Subreddit existiert nicht mehr).
+Nicht nutzbar (getestet): camelcamelcamel (Cloudflare-Sperre für Programme).
+
+reddit sperrt Zugriffe aus Rechenzentren. Die reddit-Quelle wurde deshalb nur mit Beispieldaten getestet und muss sich am Heimanschluss bewähren. Ein Preissturz in einem ausländischen Amazon-Shop bedeutet nicht automatisch einen Preissturz auf amazon.de. Die App zeigt deshalb immer den deutschen Preis und, falls der Artikel auf der Merkliste steht, den Vergleich mit den eigenen Messungen.
 
 ### So arbeiten die Quellen zusammen
 
