@@ -733,6 +733,66 @@ impl DealApp {
                 }
             });
 
+            section(ui, "Quelle: Preisalarm-Mails (IMAP, kostenlos)", |ui| {
+                let m = &mut d.mail_alerts;
+                ui.checkbox(&mut m.enabled, "Postfach nach Preisalarm-Mails durchsuchen");
+                ui.label(
+                    RichText::new(
+                        "Preisalarme bei Keepa, idealo, Geizhals, camelcamelcamel oder dem PCGH Preis-Radar \
+                         einrichten; die App liest nur ungelesene Mails dieser Absender.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                egui::Grid::new("imap_grid").num_columns(2).show(ui, |ui| {
+                    ui.label("Server");
+                    ui.add(egui::TextEdit::singleline(&mut m.host).hint_text("imap.gmail.com"));
+                    ui.end_row();
+                    ui.label("Port");
+                    ui.add(egui::DragValue::new(&mut m.port).range(1..=65535));
+                    ui.end_row();
+                    ui.label("Verschlüsselung");
+                    egui::ComboBox::from_id_salt("imap_sec")
+                        .selected_text(match m.security {
+                            crate::config::SmtpSecurity::Tls => "TLS (993)",
+                            crate::config::SmtpSecurity::Starttls => "STARTTLS (143)",
+                            crate::config::SmtpSecurity::None => "keine (nur lokal)",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut m.security, crate::config::SmtpSecurity::Tls, "TLS (993)");
+                            ui.selectable_value(&mut m.security, crate::config::SmtpSecurity::Starttls, "STARTTLS (143)");
+                            ui.selectable_value(&mut m.security, crate::config::SmtpSecurity::None, "keine (nur lokal)");
+                        });
+                    ui.end_row();
+                    ui.label("Benutzer");
+                    ui.add(egui::TextEdit::singleline(&mut m.username));
+                    ui.end_row();
+                    ui.label("Passwort");
+                    ui.add(egui::TextEdit::singleline(&mut m.password).password(true));
+                    ui.end_row();
+                    ui.label("Ordner");
+                    ui.add(egui::TextEdit::singleline(&mut m.folder));
+                    ui.end_row();
+                });
+                ui.label("Absender (kommagetrennt):");
+                let mut senders = m.senders.join(", ");
+                if ui
+                    .add(egui::TextEdit::multiline(&mut senders).desired_rows(2).desired_width(f32::INFINITY))
+                    .changed()
+                {
+                    m.senders = senders
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Abruf alle");
+                    ui.add(egui::Slider::new(&mut m.interval_mins, 2..=60).suffix(" min"));
+                });
+                ui.checkbox(&mut m.mark_seen, "Verarbeitete Alarm-Mails als gelesen markieren");
+            });
+
             section(ui, "Quelle: Amazon direkt (kostenlos, experimentell)", |ui| {
                 ui.checkbox(&mut d.amazon_enabled, "Produktseiten auf amazon.de abrufen");
                 ui.checkbox(
@@ -1251,7 +1311,7 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                     if let Some(n) = &d.note {
                         ui.label(RichText::new(n).weak().small());
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let (label, hover) = if c.read {
                             ("↺ Ungelesen", "Zurück in den Tab „Deals“ verschieben")
                         } else {

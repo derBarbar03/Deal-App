@@ -138,6 +138,64 @@ impl EmailConfig {
     }
 }
 
+/// Preisalarm-Mails per IMAP (Keepa, idealo, Geizhals, camelcamelcamel, PCGH).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailAlertConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    /// `tls` (Port 993), `starttls` (Port 143) oder `none` (nur lokaler Server).
+    pub security: SmtpSecurity,
+    pub username: String,
+    /// Besser leer lassen und die Umgebungsvariable `DEAL_APP_IMAP_PASSWORD` setzen.
+    pub password: String,
+    pub folder: String,
+    /// Nur Mails dieser Absender (Teil der Adresse) werden gelesen.
+    pub senders: Vec<String>,
+    /// Verarbeitete Alarm-Mails als gelesen markieren.
+    pub mark_seen: bool,
+    pub interval_mins: u32,
+    /// Ältere Mails ignorieren (Tage).
+    pub max_age_days: u32,
+}
+
+impl Default for MailAlertConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "imap.example.org".into(),
+            port: 993,
+            security: SmtpSecurity::Tls,
+            username: String::new(),
+            password: String::new(),
+            folder: "INBOX".into(),
+            senders: [
+                "keepa.com",
+                "idealo.de",
+                "geizhals.de",
+                "geizhals.at",
+                "camelcamelcamel.com",
+                "pcgameshardware.de",
+            ]
+            .map(String::from)
+            .to_vec(),
+            mark_seen: true,
+            interval_mins: 10,
+            max_age_days: 3,
+        }
+    }
+}
+
+impl MailAlertConfig {
+    pub fn password(&self) -> String {
+        std::env::var("DEAL_APP_IMAP_PASSWORD")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| self.password.clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -218,6 +276,9 @@ pub struct Config {
     /// Kandidaten vor der Benachrichtigung live bei Keepa nachprüfen.
     pub live_verify: bool,
 
+    // --- Quelle: Preisalarm-Mails (IMAP) --------------------------------
+    pub mail_alerts: MailAlertConfig,
+
     // --- Serverbetrieb ---------------------------------------------------
     pub email: EmailConfig,
 }
@@ -264,6 +325,7 @@ impl Default for Config {
             only_lowest_90: false,
             categories: default_categories(),
             live_verify: true,
+            mail_alerts: MailAlertConfig::default(),
             email: EmailConfig::default(),
         }
     }

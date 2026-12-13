@@ -8,11 +8,15 @@ Windows-Desktop-App in Rust, die **deutlich reduzierte PC-/Elektronik-Artikel be
 |---|---|---|---|
 | r/dropperdeals (Bot `thedealsguybot`) | kostenlos | aus | Preisstürze, die der Bot auf reddit postet. Die Links zeigen meist auf ausländische Amazon-Shops, deshalb sucht die App den Artikel per ASIN auf **amazon.de** und meldet ihn **nur mit dem deutschen Preis** (bzw. gar nicht, wenn er dort nicht erhältlich ist) |
 | **mydealz-Feeds** | kostenlos | an | Community-Deals aus den Gruppen Hardware, Grafikkarten, Prozessoren, Mainboards, RAM, SSD, Festplatten, Netzteile, PC-Zubehör, Computer. Viele Beiträge enthalten Keepa-Werte (Ø 90/180 Tage, Tiefstpreis), daraus berechnet die App den Rabatt |
+| **preisjaeger.at** | kostenlos | an | Österreichische Schwesterseite von mydealz mit vielen amazon.de-Deals (alle neuen Elektronik-/Gaming-Deals und PC-Gruppen). Derselbe Deal aus beiden Portalen wird nur einmal gemeldet. Die ASIN ist dort nicht ermittelbar (Cloudflare-Schutz), daher keine Amazon-Nachprüfung |
+| **Keepa-Preisalarme** | kostenlos | aus | Preisalarme eines kostenlosen Keepa-Accounts als RSS-Feed (Einstellungen → „Keepa-Preisalarme“). Format ohne echtes Beispiel umgesetzt; unbekannte Einträge landen zur Diagnose unter `debug/keepa_feed_item.html` |
+| **Preisalarm-Mails (IMAP)** | kostenlos | aus | Liest ungelesene Alarm-Mails von Keepa, idealo, Geizhals, camelcamelcamel und dem PCGH Preis-Radar aus einem Postfach und meldet sie als „Wunschpreis erreicht“. Andere Mails werden nicht angefasst. Am besten ein eigenes Postfach oder einen eigenen Ordner nutzen |
+| **EU-Preisvergleich** | kostenlos | an | Prüft gefundene Deals und die Merkliste einmal täglich in amazon.fr, .it, .es, .nl und .com.be und meldet, wenn es dort deutlich günstiger ist (Standard ≥ 10 % und ≥ 15 €). Versandkosten beachten |
 | **Amazon direkt** (experimentell) | kostenlos | an | Preise direkt von der Produktseite: für die **Merkliste** (eigener Preisverlauf, Wunschpreis) und zur **Nachprüfung** von Feed-Deals vor der Meldung |
 | Weitere RSS-Feeds | kostenlos | aus | Beliebige RSS-Feeds lassen sich hinzufügen (DealDoktor ist vorkonfiguriert, liefert aber überwiegend Nicht-PC-Deals) |
 | Keepa-API | ab ca. 49 €/Monat | aus | Kategorie-weite Preissturz-Erkennung mit vollständigem Preisverlauf |
 
-Nicht nutzbar (getestet): camelcamelcamel (Cloudflare-Sperre für Programme).
+Nicht nutzbar (getestet): camelcamelcamel (Cloudflare-Sperre für Programme), PC Games Hardware (der RSS-Feed enthält keine Deal-Artikel, die robots.txt untersagt automatisiertes Auslesen; der PCGH Preis-Radar lässt sich aber über die Preisalarm-Mails einbinden).
 
 reddit sperrt automatisierte Abrufe ohne offiziellen API-Zugang (getestet 12/2026 an einem Heimanschluss: Webseite mit JavaScript-Prüfung, old.reddit leitet um, JSON 403, RSS 404). Der Feed ist deshalb standardmäßig aus; die Unterstützung bleibt für den Fall eines API-Zugangs bzw. anderer Atom/RSS-Quellen erhalten. Die reddit-Quelle wurde deshalb nur mit Beispieldaten getestet und muss sich am Heimanschluss bewähren. Ein Preissturz in einem ausländischen Amazon-Shop bedeutet nicht automatisch einen Preissturz auf amazon.de. Die App zeigt deshalb immer den deutschen Preis und, falls der Artikel auf der Merkliste steht, den Vergleich mit den eigenen Messungen.
 
@@ -116,7 +120,13 @@ dealctl watch list
 
 Nach Änderungen an der `config.json` den Dienst neu starten (`sudo systemctl restart deal-server`). Update: neues Artefakt herunterladen und erneut `sudo sh install.sh ./deal-server` ausführen.
 
-Amazon-Abrufe (Merkliste, Nachprüfung) funktionieren am Heimanschluss. Von gemieteten Servern in Rechenzentren blockt Amazon erfahrungsgemäß. Die App pausiert dann und meldet Feed-Deals ungeprüft; ggf. `"amazon_enabled": false` setzen.
+Preisalarm-Mails prüfen (markiert nichts als gelesen):
+
+```bash
+dealctl test-imap
+```
+
+Amazon-Abrufe (Merkliste, Nachprüfung) funktionieren am Heimanschluss. Von gemieteten Servern in Rechenzentren blockt Amazon erfahrungsgemäß. Die App pausiert dann und meldet Feed-Deals ungeprüft; ggf. `"amazon_enabled": false` setzen. Läuft der Server über eine IP im Ausland (VPN/VPS), zeigt Amazon einen ausländischen Lieferort bzw. eine fremde Währung; die App erkennt das, meldet es einmal im Log und verwirft dann keine Deals fälschlich als „nicht verfügbar“.
 
 ## Bauen
 
@@ -152,6 +162,7 @@ cargo test live_feeds -- --ignored --nocapture
 | `src/main.rs` | Desktop-App: Start, Fenster (Feature `gui`) |
 | `src/bin/deal-server.rs` | Linux-Server: Dauerbetrieb, Kommandozeile (Feature `server`) |
 | `src/mailer.rs` | E-Mail-Versand per SMTP |
+| `src/mailalerts.rs` | Preisalarm-Mails per IMAP einlesen |
 | `deploy/` | systemd-Unit, Installationsskript, `dealctl` |
 | `src/app.rs` | Oberfläche (egui): Deals, Merkliste, Einstellungen, Protokoll |
 | `src/worker.rs` | Hintergrund-Thread mit eigenem Zeitplan je Quelle, Nachprüfung, Duplikat-Schutz, Benachrichtigung |

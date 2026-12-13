@@ -146,6 +146,7 @@ struct Worker {
     keepa_next: Instant,
     feeds_next: Instant,
     amazon_next: Instant,
+    mail_next: Instant,
     amazon_last_request: Option<Instant>,
     amazon_backoff: Duration,
     amazon_paused_until: Option<(Instant, i64)>,
@@ -191,6 +192,7 @@ impl Worker {
             keepa_next: now + Duration::from_secs(2),
             feeds_next: now + Duration::from_secs(1),
             amazon_next: now + Duration::from_secs(5),
+            mail_next: now + Duration::from_secs(3),
             amazon_last_request: None,
             amazon_backoff: Duration::ZERO,
             amazon_paused_until: None,
@@ -244,6 +246,9 @@ impl Worker {
         if self.cfg.amazon_enabled {
             next = next.min(self.amazon_next);
         }
+        if self.cfg.mail_alerts.enabled {
+            next = next.min(self.mail_next);
+        }
         next
     }
 
@@ -274,6 +279,7 @@ impl Worker {
             Command::PollNow => {
                 self.keepa_next = Instant::now();
                 self.feeds_next = Instant::now();
+                self.mail_next = Instant::now();
                 // Eine manuelle Prüfung hebt eine Amazon-Pause nicht auf.
                 self.amazon_next = self.amazon_earliest();
             }
@@ -342,6 +348,13 @@ impl Worker {
             self.out.send(Event::Busy(false));
             self.keepa_next = Instant::now() + delay;
             self.emit_schedule();
+        }
+        if self.cfg.mail_alerts.enabled && now >= self.mail_next {
+            self.out.send(Event::Busy(true));
+            self.poll_mail();
+            self.out.send(Event::Busy(false));
+            self.mail_next = Instant::now()
+                + Duration::from_secs(self.cfg.mail_alerts.interval_mins.max(2) as u64 * 60);
         }
         if self.cfg.amazon_enabled && now >= self.amazon_next {
             self.amazon_tick();
@@ -554,6 +567,53 @@ impl Worker {
         if queued > 0 {
             self.amazon_next = self.amazon_earliest();
             self.emit_amazon();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Preisalarm-Mails (IMAP)
+    // -----------------------------------------------------------------------
+
+    fn poll_mail(&mut self) {
+        let mails = match crate::mailalerts::fetch(&self.cfg.mail_alerts) {
+            Ok(m) => m,
+            Err(e) => {
+                self.out.log(Level::Warn, format!("Preisalarm-Mails: {e}"));
+                return;
+            }
+        };
+        let total = mails.len();
+        let mut ready = Vec::new();
+        let mut queued = 0;
+        for m in &mails {
+            let d = crate::mailalerts::to_deal(m, &self.cfg);
+            if self.store.key_known(&d.key).unwrap_or(false) || !self.is_new(&d) {
+                continue;
+            }
+            if d.needs_de_check && !self.cfg.amazon_enabled {
+                continue;
+            }
+            let verify =
+                self.cfg.amazon_enabled && self.cfg.verify_feed_deals && !d.asin.is_empty();
+            if d.needs_de_check || verify {
+                self.verify_queue.push_back(d);
+                queued += 1;
+            } else {
+                ready.push(d);
+            }
+        }
+        if total > 0 {
+            self.out.log(
+                Level::Info,
+                format!(
+                    "Preisalarm-Mails: {total} neue, {} gemeldet, {queued} warten auf Amazon-Nachprüfung",
+                    ready.len()
+                ),
+            );
+        }
+        self.report(ready);
+        if queued > 0 {
+            self.amazon_next = self.amazon_earliest();
         }
     }
 

@@ -17,6 +17,7 @@ Aufruf:
   deal-server [run]                    Dauerbetrieb (Standard)
   deal-server init-config [--force]    Beispiel-Konfiguration anlegen
   deal-server test-mail                Test-Mail an die konfigurierten Empfänger senden
+  deal-server test-imap                Preisalarm-Postfach prüfen (markiert nichts als gelesen)
   deal-server recent [ANZAHL]          Zuletzt gemeldete Deals anzeigen
   deal-server watch list               Merkliste anzeigen
   deal-server watch add LINK|ASIN [WUNSCHPREIS]
@@ -26,6 +27,7 @@ Umgebungsvariablen:
   DEAL_APP_DATA            Datenordner (Datenbank, Diagnose-Dateien)
   DEAL_APP_CONFIG          Pfad der Konfigurationsdatei (Standard: $DEAL_APP_DATA/config.json)
   DEAL_APP_SMTP_PASSWORD   SMTP-Passwort (statt in der Konfigurationsdatei)
+  DEAL_APP_IMAP_PASSWORD   IMAP-Passwort für Preisalarm-Mails
 ";
 
 fn main() -> ExitCode {
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
         "run" => run(),
         "init-config" => init_config(args.iter().any(|a| a == "--force")),
         "test-mail" => test_mail(),
+        "test-imap" => test_imap(),
         "recent" => recent(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20)),
         "watch" => watch(&args[1..]),
         "-h" | "--help" | "help" => {
@@ -177,6 +180,36 @@ fn test_mail() -> Result<(), String> {
     let m = Mailer::new(&cfg.email)?;
     m.send_test()?;
     println!("Test-Mail an {} verschickt.", cfg.email.to.join(", "));
+    Ok(())
+}
+
+fn test_imap() -> Result<(), String> {
+    let cfg = load_config()?;
+    let mut imap_cfg = cfg.mail_alerts.clone();
+    imap_cfg.mark_seen = false;
+    let mails = deal_app::mailalerts::fetch(&imap_cfg)?;
+    println!(
+        "Verbindung zu {} ok – {} ungelesene Alarm-Mail(s) der Absender {}",
+        imap_cfg.host,
+        mails.len(),
+        imap_cfg.senders.join(", ")
+    );
+    for m in &mails {
+        let d = deal_app::mailalerts::to_deal(m, &cfg);
+        println!(
+            "- {} | {} | {} | {}",
+            d.source,
+            d.title,
+            d.price
+                .map(eur)
+                .unwrap_or_else(|| "kein Preis erkannt".into()),
+            if d.asin.is_empty() {
+                d.url.clone().unwrap_or_else(|| "kein Link erkannt".into())
+            } else {
+                format!("ASIN {}", d.asin)
+            }
+        );
+    }
     Ok(())
 }
 

@@ -8,6 +8,7 @@ pub mod deals;
 pub mod demo;
 pub mod feeds;
 pub mod keepa;
+pub mod mailalerts;
 #[cfg(feature = "server")]
 pub mod mailer;
 #[cfg(feature = "gui")]
