@@ -696,6 +696,85 @@ pub fn matches_categories(entry: &FeedEntry, filter: &[String]) -> bool {
             .any(|c| filter.iter().any(|f| f.eq_ignore_ascii_case(c)))
 }
 
+/// Stammt der Feed von Keepa (persönlicher Preisalarm-Feed, `rss.keepa.com`)?
+pub fn is_keepa_feed(url: &str) -> bool {
+    url.contains("keepa.com")
+}
+
+static RE_KEEPA_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"keepa\.com/[^"'\s<>]*?product/(\d+)-([A-Z0-9]{10})"#).unwrap());
+static RE_EURO_ANY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:€|EUR)\s*(\d[\d.,]*\d)|(\d[\d.,]*\d|\d)\s*(?:€|EUR)").unwrap()
+});
+
+/// Eintrag eines Keepa-Preisalarm-Feeds in einen Deal umwandeln. Ein Alarm
+/// bedeutet: Die selbst gesetzte Preisschwelle wurde erreicht – daher gelten
+/// Stichwort- und Preisfilter hier nicht.
+pub fn keepa_alert_to_deal(
+    entry: &FeedEntry,
+    feed_name: &str,
+    cfg: &Config,
+    now: i64,
+) -> Result<FoundDeal, Reject> {
+    if let Some(ts) = entry.published
+        && now - ts > cfg.feed_max_age_hours as i64 * 3600
+    {
+        return Err(Reject::TooOld);
+    }
+    let all = format!(
+        "{} {} {}",
+        entry.link.as_deref().unwrap_or_default(),
+        entry.guid,
+        entry.html
+    );
+    // ASIN: Keepa-Produktlink (mit Keepa-Domain-ID, 3 = amazon.de) oder Amazon-Link.
+    let (asin, tld) = if let Some(c) = RE_KEEPA_LINK.captures(&all) {
+        let tld = match &c[1] {
+            "3" => "de",
+            "1" => "com",
+            "2" => "co.uk",
+            "4" => "fr",
+            "8" => "it",
+            "9" => "es",
+            _ => "?",
+        };
+        (c[2].to_string(), tld.to_string())
+    } else if let Some(l) = find_amazon_link(&all) {
+        (l.asin, l.tld)
+    } else {
+        save_debug_file(
+            "keepa_feed_item.html",
+            &format!("{}\n{}\n{}", entry.title, all, entry.guid),
+        );
+        return Err(Reject::NoAsin);
+    };
+
+    let mut d = FoundDeal::new(SourceKind::Feed, feed_name, format!("feed:{}", entry.guid));
+    d.title = entry.title.clone();
+    d.asin = asin;
+    d.url = Some(cfg.product_url(&d.asin));
+    d.image_url = entry.image.clone();
+    d.seen_at = entry.published.unwrap_or(now);
+    d.target_reached = true;
+    d.merchant = Some(if tld == "de" {
+        "Amazon".into()
+    } else {
+        format!("Amazon.{tld}")
+    });
+    let text = format!("{} {}", entry.title, clean_title(&entry.html));
+    if tld == "de" {
+        d.price = RE_EURO_ANY
+            .captures(&text)
+            .and_then(|c| c.get(1).or(c.get(2)))
+            .and_then(|m| parse_euro(m.as_str()));
+    } else {
+        // Alarm für einen anderen Amazon-Shop: deutschen Preis erst prüfen.
+        d.needs_de_check = true;
+        d.note = Some(format!("Keepa-Alarm für amazon.{tld}"));
+    }
+    Ok(d)
+}
+
 /// Feed-Eintrag in einen Deal umwandeln und filtern.
 pub fn to_deal(
     entry: &FeedEntry,
@@ -1009,6 +1088,35 @@ mod tests {
         // Vergleichspreis nicht höher als der Deal-Preis -> ignorieren.
         assert_eq!(find_reference("", "PVG: 50,00 €", Some(6_000)), None);
         assert_eq!(find_reference("", "kein Vergleich", Some(6_000)), None);
+    }
+
+    #[test]
+    fn parses_keepa_alert_feeds() {
+        // Angenommenes Format (kein echtes Beispiel verfügbar): Titel mit Preis,
+        // Link auf Keepa- oder Amazon-Produktseite.
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Keepa</title><link>https://keepa.com</link><description>d</description>
+<item><title>Samsung 990 PRO 2TB: 139,99 € (Amazon)</title><link>https://keepa.com/#!product/3-B0BHJJ9Y77</link>
+<guid>keepa-1</guid><pubDate>Sun, 13 Dec 2026 10:00:00 +0000</pubDate><description>Preis gefallen auf EUR 139.99</description></item>
+<item><title>Monitor price drop $199.99</title><link>https://www.amazon.com/dp/B0US000001</link>
+<guid>keepa-2</guid><pubDate>Sun, 13 Dec 2026 10:00:00 +0000</pubDate><description>x</description></item>
+<item><title>Ohne Link</title><guid>keepa-3</guid><pubDate>Sun, 13 Dec 2026 10:00:00 +0000</pubDate><description>x</description></item>
+</channel></rss>"#;
+        assert!(is_keepa_feed("https://rss.keepa.com/abc123"));
+        let entries = parse(feed.as_bytes()).unwrap();
+        let cfg = Config::default();
+        let d = keepa_alert_to_deal(&entries[0], "Keepa-Alarme", &cfg, now()).unwrap();
+        assert_eq!(d.asin, "B0BHJJ9Y77");
+        assert_eq!(d.price, Some(13_999));
+        assert!(d.target_reached);
+        assert!(!d.needs_de_check);
+        let us = keepa_alert_to_deal(&entries[1], "Keepa-Alarme", &cfg, now()).unwrap();
+        assert!(us.needs_de_check);
+        assert_eq!(us.price, None);
+        assert_eq!(
+            keepa_alert_to_deal(&entries[2], "Keepa-Alarme", &cfg, now()).unwrap_err(),
+            Reject::NoAsin
+        );
     }
 
     #[test]

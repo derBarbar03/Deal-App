@@ -219,7 +219,7 @@ impl Worker {
             Command::UpdateConfig(c) => {
                 let key_changed = c.keepa_api_key != self.cfg.keepa_api_key;
                 let keepa_toggled = c.keepa_active() != self.cfg.keepa_active();
-                let feeds_changed = c.feeds != self.cfg.feeds || c.feeds_enabled != self.cfg.feeds_enabled;
+                let feeds_changed = c.active_feeds() != self.cfg.active_feeds() || c.feeds_enabled != self.cfg.feeds_enabled;
                 self.cfg = *c;
                 if key_changed {
                     self.rebuild_keepa();
@@ -386,13 +386,7 @@ impl Worker {
     // -----------------------------------------------------------------------
 
     fn poll_feeds(&mut self) {
-        let feeds: Vec<_> = self
-            .cfg
-            .feeds
-            .iter()
-            .filter(|f| f.enabled)
-            .cloned()
-            .collect();
+        let feeds = self.cfg.active_feeds();
         if feeds.is_empty() {
             return;
         }
@@ -429,7 +423,12 @@ impl Worker {
                     *rejects.entry(Reject::Category).or_default() += 1;
                     continue;
                 }
-                match feeds::to_deal(entry, &feed.name, &self.cfg, now) {
+                let converted = if feeds::is_keepa_feed(&feed.url) {
+                    feeds::keepa_alert_to_deal(entry, &feed.name, &self.cfg, now)
+                } else {
+                    feeds::to_deal(entry, &feed.name, &self.cfg, now)
+                };
+                match converted {
                     Ok(mut d) => {
                         seen_keys.insert(key);
                         if d.asin.is_empty()

@@ -176,6 +176,10 @@ pub struct Config {
     /// Beiträge, die älter sind, werden ignoriert (Stunden).
     pub feed_max_age_hours: u32,
 
+    /// Persönlicher Keepa-Preisalarm-Feed (kostenloser Keepa-Account,
+    /// Einstellungen → Benachrichtigungen → RSS). Leer = aus.
+    pub keepa_alert_feed: String,
+
     // --- Quelle: Amazon-Merkliste (kostenlos, experimentell) ------------
     pub amazon_enabled: bool,
     /// Jeder Artikel der Merkliste wird so oft geprüft (Minuten).
@@ -229,6 +233,7 @@ impl Default for Config {
             feed_interval_secs: 300,
             feeds_only_amazon: true,
             feed_max_age_hours: 48,
+            keepa_alert_feed: String::new(),
 
             amazon_enabled: true,
             watch_interval_mins: 60,
@@ -421,6 +426,22 @@ impl Config {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
         Ok(())
+    }
+
+    /// Alle aktiven Feeds inkl. des Keepa-Preisalarm-Feeds.
+    pub fn active_feeds(&self) -> Vec<FeedSource> {
+        let mut feeds: Vec<FeedSource> = self.feeds.iter().filter(|f| f.enabled).cloned().collect();
+        let keepa = self.keepa_alert_feed.trim();
+        if !keepa.is_empty() {
+            feeds.push(FeedSource {
+                name: "Keepa-Preisalarme".into(),
+                url: keepa.into(),
+                enabled: true,
+                categories: Vec::new(),
+                authors: Vec::new(),
+            });
+        }
+        feeds
     }
 
     /// Keepa (echt oder Demo) ist aktiv.

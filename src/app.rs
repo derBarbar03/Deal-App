@@ -205,7 +205,7 @@ impl DealApp {
             ui.separator();
 
             if self.cfg.feeds_enabled {
-                let n = self.cfg.feeds.iter().filter(|f| f.enabled).count();
+                let n = self.cfg.active_feeds().len();
                 let next = self.feeds_next.map(countdown).unwrap_or_default();
                 ui.label(format!("Feeds: {n} aktiv · {next}"));
             } else {
@@ -758,7 +758,25 @@ impl DealApp {
                 );
             });
 
-            ui.collapsing("Quelle: Keepa (kostenpflichtig, optional)", |ui| {
+            section(ui, "Quelle: Keepa-Preisalarme (kostenlos)", |ui| {
+                ui.label(
+                    "Auf keepa.com (kostenloser Account) Preisalarme für Wunschartikel anlegen und unter \
+                     Einstellungen → Benachrichtigungen den RSS-Feed aktivieren. Dessen Adresse hier eintragen:",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.keepa_alert_feed)
+                        .hint_text("https://rss.keepa.com/…")
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    RichText::new("Die Adresse ist persönlich – nicht weitergeben. Alarme werden als „Wunschpreis erreicht“ gemeldet und auf amazon.de nachgeprüft.")
+                        .weak()
+                        .small(),
+                );
+            });
+
+            ui.collapsing("Quelle: Keepa-API (kostenpflichtig, optional)", |ui| {
                 ui.checkbox(&mut d.keepa_enabled, "Keepa-API nutzen");
                 ui.label("Keepa-API-Key:");
                 ui.add(
