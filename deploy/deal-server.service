@@ -1,0 +1,33 @@
+[Unit]
+Description=Deal-App Server (Deals per E-Mail)
+Documentation=https://github.com/derBarbar03/Deal-App
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=deal-app
+Group=deal-app
+Environment=DEAL_APP_DATA=/var/lib/deal-app
+# Optional: SMTP-Passwort als DEAL_APP_SMTP_PASSWORD=… statt in der config.json
+EnvironmentFile=-/etc/deal-app/secrets.env
+ExecStart=/usr/local/bin/deal-server run
+Restart=always
+RestartSec=30
+StateDirectory=deal-app
+StateDirectoryMode=0700
+
+# Härtung
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

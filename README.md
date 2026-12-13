@@ -56,6 +56,68 @@ Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist ni
 
 Daten (Einstellungen + `deals.db`) liegen unter `%APPDATA%\DealApp\data`.
 
+## Linux-Server (`deal-server`)
+
+Dieselbe Deal-Suche ohne Oberfläche für den Dauerbetrieb, z. B. auf einem Heimserver oder Raspberry Pi. Deals ab einem Mindestrabatt (Standard **50 %**) kommen per **E-Mail**, ebenso Merklisten-Artikel mit erreichtem Wunschpreis.
+
+Mails werden nur verschickt, wenn der Rabatt gegenüber einem belastbaren Vergleichspreis berechnet wurde: Keepa-Ø, eigene Messungen, Preisvergleich oder Amazon-Angabe. Reine „UVP/statt“-Angaben aus Beiträgen zählen nicht (`email.require_solid_reference`).
+
+### Installation
+
+1. Unter **Actions** → neuester Lauf von „Linux server build“ das Artefakt herunterladen: `deal-server-linux-x86_64` für normale PCs/Server, `deal-server-linux-aarch64` für Raspberry Pi 4/5 und andere ARM64-Server. Es enthält das Programm (statisch gelinkt, keine Abhängigkeiten), `install.sh`, `dealctl` und die systemd-Unit.
+2. Auf dem Server entpacken und installieren:
+   ```bash
+   sudo sh install.sh ./deal-server
+   ```
+3. E-Mail eintragen (Abschnitt `"email"`):
+   ```bash
+   sudo -u deal-app nano /var/lib/deal-app/config.json
+   ```
+   ```json
+   "email": {
+     "enabled": true,
+     "smtp_host": "smtp.gmail.com",
+     "smtp_port": 587,
+     "security": "starttls",
+     "username": "dein.name@gmail.com",
+     "password": "App-Passwort",
+     "from": "Deal-App <dein.name@gmail.com>",
+     "to": ["dein.name@gmail.com"],
+     "min_discount_pct": 50,
+     "require_solid_reference": true,
+     "max_mails_per_run": 10
+   }
+   ```
+   `security`: `starttls` (Port 587), `tls` (Port 465) oder `none` (nur lokaler Mailserver). Gmail und viele andere Anbieter verlangen ein App-Passwort statt des normalen Passworts. Statt in der Datei kann das Passwort auch als `DEAL_APP_SMTP_PASSWORD=…` in `/etc/deal-app/secrets.env` stehen. Die `config.json` ist nur für den Dienstbenutzer lesbar.
+4. Testen und starten:
+   ```bash
+   dealctl test-mail
+   ```
+   ```bash
+   sudo systemctl enable --now deal-server
+   ```
+   ```bash
+   journalctl -u deal-server -f
+   ```
+
+### Bedienung per Kommandozeile
+
+```bash
+dealctl recent 20
+```
+
+```bash
+dealctl watch add "https://www.amazon.de/dp/B0BHJJ9Y77" 149
+```
+
+```bash
+dealctl watch list
+```
+
+Nach Änderungen an der `config.json` den Dienst neu starten (`sudo systemctl restart deal-server`). Update: neues Artefakt herunterladen und erneut `sudo sh install.sh ./deal-server` ausführen.
+
+Amazon-Abrufe (Merkliste, Nachprüfung) funktionieren am Heimanschluss. Von gemieteten Servern in Rechenzentren blockt Amazon erfahrungsgemäß. Die App pausiert dann und meldet Feed-Deals ungeprüft; ggf. `"amazon_enabled": false` setzen.
+
 ## Bauen
 
 Voraussetzung: [Rust](https://rustup.rs) (stable), unter Windows mit den MSVC Build Tools.
@@ -64,7 +126,13 @@ Voraussetzung: [Rust](https://rustup.rs) (stable), unter Windows mit den MSVC Bu
 cargo run --release
 ```
 
-Die fertige Datei liegt unter `target\release\deal-app.exe`. Jeder Push baut außerdem über GitHub Actions eine Windows-Exe (Artefakt `deal-app-windows`).
+Die fertige Datei liegt unter `target\release\deal-app.exe`. Jeder Push baut außerdem über GitHub Actions eine Windows-Exe (Artefakt `deal-app-windows`) und die Linux-Server-Pakete.
+
+Linux-Server selbst bauen:
+
+```bash
+cargo build --release --no-default-features --features server --bin deal-server
+```
 
 Tests (der Live-Test ruft die echten Feeds ab):
 
@@ -80,7 +148,11 @@ cargo test live_feeds -- --ignored --nocapture
 
 | Datei | Inhalt |
 |---|---|
-| `src/main.rs` | Start, Fenster |
+| `src/lib.rs` | Gemeinsamer Kern für Desktop-App und Server |
+| `src/main.rs` | Desktop-App: Start, Fenster (Feature `gui`) |
+| `src/bin/deal-server.rs` | Linux-Server: Dauerbetrieb, Kommandozeile (Feature `server`) |
+| `src/mailer.rs` | E-Mail-Versand per SMTP |
+| `deploy/` | systemd-Unit, Installationsskript, `dealctl` |
 | `src/app.rs` | Oberfläche (egui): Deals, Merkliste, Einstellungen, Protokoll |
 | `src/worker.rs` | Hintergrund-Thread mit eigenem Zeitplan je Quelle, Nachprüfung, Duplikat-Schutz, Benachrichtigung |
 | `src/feeds.rs` | RSS-Feeds lesen, Händler/Preis/Keepa-Werte auswerten, ASIN über mydealz-Weiterleitung ermitteln |

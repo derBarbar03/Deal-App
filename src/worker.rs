@@ -9,16 +9,19 @@
 use crate::amazon::{AmazonClient, AmazonError, extract_asin};
 use crate::config::Config;
 use crate::deals::{self, FoundDeal, Reject, SourceKind};
+use crate::demo;
 use crate::feeds::{self, FeedClient};
 use crate::keepa::{DOMAIN_DE, DealQuery, KeepaClient, KeepaDeal, KeepaError, TokenStatus};
+#[cfg(feature = "gui")]
+use crate::notifier;
 use crate::store::{Store, StoredDeal, WatchItem};
-use crate::{demo, notifier};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// Max. Anzahl einzelner Toasts pro Durchlauf; der Rest wird zusammengefasst.
+#[cfg(feature = "gui")]
 const MAX_SINGLE_TOASTS: usize = 3;
 /// Zeitraum, in dem ein Artikel nicht erneut gemeldet wird (außer bei weiterem Preissturz).
 const DEDUPE_WINDOW_SECS: i64 = 24 * 3600;
@@ -87,13 +90,16 @@ pub struct WorkerHandle {
     pub rx: Receiver<Event>,
 }
 
-pub fn spawn(cfg: Config, db_path: PathBuf, ctx: eframe::egui::Context) -> WorkerHandle {
+/// Wird nach jedem Ereignis aufgerufen, z. B. um die Oberfläche neu zu zeichnen.
+pub type Waker = Box<dyn Fn() + Send>;
+
+pub fn spawn(cfg: Config, db_path: PathBuf, waker: Option<Waker>) -> WorkerHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel();
     let (ev_tx, ev_rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("deal-worker".into())
         .spawn(move || {
-            let emitter = Emitter { tx: ev_tx, ctx };
+            let emitter = Emitter { tx: ev_tx, waker };
             match Store::open(&db_path) {
                 Ok(store) => Worker::new(cfg, store, emitter).run(cmd_rx),
                 Err(e) => emitter.log(Level::Error, format!("Datenbank nicht nutzbar: {e}")),
@@ -108,13 +114,15 @@ pub fn spawn(cfg: Config, db_path: PathBuf, ctx: eframe::egui::Context) -> Worke
 
 struct Emitter {
     tx: Sender<Event>,
-    ctx: eframe::egui::Context,
+    waker: Option<Waker>,
 }
 
 impl Emitter {
     fn send(&self, ev: Event) {
         let _ = self.tx.send(ev);
-        self.ctx.request_repaint();
+        if let Some(w) = &self.waker {
+            w();
+        }
     }
     fn log(&self, level: Level, msg: impl Into<String>) {
         self.send(Event::Log(level, msg.into()));
@@ -339,6 +347,7 @@ impl Worker {
                     .log(Level::Error, format!("Speichern fehlgeschlagen: {e}")),
             }
         }
+        #[cfg(feature = "gui")]
         if self.cfg.notifications {
             for d in deals.iter().take(MAX_SINGLE_TOASTS) {
                 notifier::notify_deal(d);

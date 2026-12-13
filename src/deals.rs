@@ -406,6 +406,47 @@ pub fn parse_euro(s: &str) -> Option<i64> {
     Some(euros * 100 + cents)
 }
 
+/// Suchbegriff für Preisvergleiche: Titel ohne Händler-/Preis-Zusätze, gekürzt.
+pub fn search_query(title: &str) -> String {
+    let cleaned: String = title
+        .split(['|', '(', '–'])
+        .next()
+        .unwrap_or(title)
+        .replace("[Amazon]", "")
+        .replace("[DEMO]", "");
+    let words: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| !w.starts_with('[') && !w.contains('€') && !w.contains('$'))
+        .take(8)
+        .collect();
+    url_encode(&words.join(" "))
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Preisvergleich bei Geizhals für einen Artikeltitel.
+pub fn geizhals_url(title: &str) -> String {
+    format!("https://geizhals.de/?fs={}", search_query(title))
+}
+
+/// Preisvergleich bei idealo für einen Artikeltitel.
+pub fn idealo_url(title: &str) -> String {
+    format!(
+        "https://www.idealo.de/preisvergleich/MainSearchProductCategory.html?q={}",
+        search_query(title)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +526,19 @@ mod tests {
         assert_eq!(d.reference, Some(200));
         assert_eq!(d.kind, SourceKind::Keepa);
         assert_eq!(d.dedupe_key(), "B0X");
+    }
+
+    #[test]
+    fn builds_search_queries() {
+        assert_eq!(
+            search_query("[Amazon] ASUS TUF Gaming 750W Bronze EVO Gaming Netzteil | Prime"),
+            "ASUS+TUF+Gaming+750W+Bronze+EVO+Gaming+Netzteil"
+        );
+        assert_eq!(
+            search_query("Samsung 990 Pro für 99,99€ (statt 149€)"),
+            "Samsung+990+Pro+f%C3%BCr"
+        );
+        assert!(geizhals_url("Samsung 990 Pro").ends_with("fs=Samsung+990+Pro"));
     }
 
     #[test]

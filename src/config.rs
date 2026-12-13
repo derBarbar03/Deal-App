@@ -74,6 +74,70 @@ pub struct FeedSource {
     pub authors: Vec<String>,
 }
 
+/// Verschlüsselung der SMTP-Verbindung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtpSecurity {
+    /// STARTTLS, üblich auf Port 587.
+    #[default]
+    Starttls,
+    /// Direktes TLS, üblich auf Port 465.
+    Tls,
+    /// Unverschlüsselt (nur für einen lokalen Mailserver).
+    None,
+}
+
+/// E-Mail-Benachrichtigung (vom Serverprogramm `deal-server` genutzt).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmailConfig {
+    pub enabled: bool,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub security: SmtpSecurity,
+    pub username: String,
+    /// Besser leer lassen und die Umgebungsvariable `DEAL_APP_SMTP_PASSWORD` setzen.
+    pub password: String,
+    pub from: String,
+    pub to: Vec<String>,
+    /// Nur Deals mit mindestens so viel Rabatt per Mail melden.
+    pub min_discount_pct: u32,
+    /// Rabatte nur gegenüber belastbaren Vergleichspreisen zählen (Keepa-Ø,
+    /// eigene Messungen, Preisvergleich, Amazon) – nicht gegenüber UVP oder
+    /// "statt"-Preisen aus Beiträgen.
+    pub require_solid_reference: bool,
+    /// Höchstzahl einzelner Mails pro Durchlauf; weitere werden zusammengefasst.
+    pub max_mails_per_run: usize,
+}
+
+impl Default for EmailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            smtp_host: "smtp.example.org".into(),
+            smtp_port: 587,
+            security: SmtpSecurity::Starttls,
+            username: String::new(),
+            password: String::new(),
+            from: "Deal-App <deals@example.org>".into(),
+            to: vec!["du@example.org".into()],
+            min_discount_pct: 50,
+            require_solid_reference: true,
+            max_mails_per_run: 10,
+        }
+    }
+}
+
+impl EmailConfig {
+    /// Passwort aus der Umgebungsvariable oder der Konfiguration.
+    pub fn password(&self) -> String {
+        std::env::var("DEAL_APP_SMTP_PASSWORD")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| self.password.clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -141,6 +205,9 @@ pub struct Config {
     pub categories: Vec<Category>,
     /// Kandidaten vor der Benachrichtigung live bei Keepa nachprüfen.
     pub live_verify: bool,
+
+    // --- Serverbetrieb ---------------------------------------------------
+    pub email: EmailConfig,
 }
 
 impl Default for Config {
@@ -178,6 +245,7 @@ impl Default for Config {
             only_lowest_90: false,
             categories: default_categories(),
             live_verify: true,
+            email: EmailConfig::default(),
         }
     }
 }
@@ -261,14 +329,37 @@ pub fn default_categories() -> Vec<Category> {
 }
 
 impl Config {
+    /// Datenordner (Datenbank, Diagnose-Dateien, Standard-Ort der Konfiguration).
+    /// Überschreibbar mit der Umgebungsvariable `DEAL_APP_DATA`.
     pub fn dir() -> PathBuf {
+        if let Some(d) = std::env::var_os("DEAL_APP_DATA").filter(|d| !d.is_empty()) {
+            return PathBuf::from(d);
+        }
         directories::ProjectDirs::from("", "", "DealApp")
             .map(|d| d.data_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    fn path() -> PathBuf {
-        Self::dir().join("config.json")
+    /// Pfad der Konfigurationsdatei; überschreibbar mit `DEAL_APP_CONFIG`.
+    pub fn path() -> PathBuf {
+        std::env::var_os("DEAL_APP_CONFIG")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Self::dir().join("config.json"))
+    }
+
+    /// Wie [`Config::load`], meldet aber Lese- und Formatfehler (für den Serverbetrieb,
+    /// damit ein Tippfehler nicht stillschweigend zu Standardwerten führt).
+    pub fn load_strict() -> Result<Self, String> {
+        let path = Self::path();
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{} nicht lesbar: {e}", path.display()))?;
+        let mut cfg: Config = serde_json::from_str(&text)
+            .map_err(|e| format!("{}: ungültiges JSON – {e}", path.display()))?;
+        if cfg.migrate() {
+            let _ = cfg.save();
+        }
+        Ok(cfg)
     }
 
     pub fn load() -> Self {
@@ -317,9 +408,19 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(Self::dir())?;
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(Self::path(), json)
+        std::fs::write(&path, json)?;
+        // Kann ein SMTP-Passwort enthalten: nur für den Besitzer lesbar.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
     }
 
     /// Keepa (echt oder Demo) ist aktiv.
@@ -430,7 +531,10 @@ mod tests {
         assert_eq!(cfg.feeds[0].name, "eigener");
         assert!(cfg.feeds.iter().any(|f| f.url.ends_with("/rss/new")));
         assert!(
-            cfg.feeds.iter().filter(|f| f.url.contains("reddit")).all(|f| !f.enabled),
+            cfg.feeds
+                .iter()
+                .filter(|f| f.url.contains("reddit"))
+                .all(|f| !f.enabled),
             "reddit-Feed ist nach der Migration aus"
         );
 

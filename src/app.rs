@@ -16,21 +16,6 @@ const BLUE: Color32 = Color32::from_rgb(100, 160, 255);
 const MAX_LOG: usize = 300;
 const MAX_DEALS: usize = 500;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn builds_search_queries() {
-        assert_eq!(
-            super::search_query("[Amazon] ASUS TUF Gaming 750W Bronze EVO Gaming Netzteil | Prime"),
-            "ASUS+TUF+Gaming+750W+Bronze+EVO+Gaming+Netzteil"
-        );
-        assert_eq!(
-            super::search_query("Samsung 990 Pro für 99,99€ (statt 149€)"),
-            "Samsung+990+Pro+f%C3%BCr"
-        );
-    }
-}
-
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Deals,
@@ -83,7 +68,12 @@ impl DealApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
         let db_path = Config::dir().join("deals.db");
-        let worker = worker::spawn(cfg.clone(), db_path.clone(), cc.egui_ctx.clone());
+        let ctx = cc.egui_ctx.clone();
+        let worker = worker::spawn(
+            cfg.clone(),
+            db_path.clone(),
+            Some(Box::new(move || ctx.request_repaint())),
+        );
         let store = Store::open(&db_path).ok();
         Self {
             draft: cfg.clone(),
@@ -1252,22 +1242,20 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                                 {
                                     let _ = open::that(k);
                                 }
-                                let q = search_query(&d.title);
+
                                 if ui
                                     .button("Geizhals")
                                     .on_hover_text("Preisvergleich bei Geizhals öffnen")
                                     .clicked()
                                 {
-                                    let _ = open::that(format!("https://geizhals.de/?fs={q}"));
+                                    let _ = open::that(crate::deals::geizhals_url(&d.title));
                                 }
                                 if ui
                                     .button("idealo")
                                     .on_hover_text("Preisvergleich bei idealo öffnen")
                                     .clicked()
                                 {
-                                    let _ = open::that(format!(
-                                        "https://www.idealo.de/preisvergleich/MainSearchProductCategory.html?q={q}"
-                                    ));
+                                    let _ = open::that(crate::deals::idealo_url(&d.title));
                                 }
                                 if c.cfg.amazon_enabled
                                     && !c.on_watchlist
@@ -1342,34 +1330,6 @@ fn price_row(ui: &mut egui::Ui, d: &FoundDeal) {
             ui.label(RichText::new(parts.join(" · ")).weak().small());
         }
     });
-}
-
-/// Suchbegriff für Preisvergleiche: Titel ohne Händler-/Preis-Zusätze, gekürzt.
-fn search_query(title: &str) -> String {
-    let cleaned: String = title
-        .split(['|', '(', '–'])
-        .next()
-        .unwrap_or(title)
-        .replace("[Amazon]", "")
-        .replace("[DEMO]", "");
-    let words: Vec<&str> = cleaned
-        .split_whitespace()
-        .filter(|w| !w.starts_with('[') && !w.contains('€') && !w.contains('$'))
-        .take(8)
-        .collect();
-    url_encode(&words.join(" "))
-}
-
-fn url_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            b' ' => "+".to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {

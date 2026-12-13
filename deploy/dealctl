@@ -1,0 +1,4 @@
+#!/bin/sh
+# Befehle von deal-server als Dienstbenutzer mit dem Datenordner des Dienstes ausführen,
+# z. B.: dealctl test-mail | dealctl watch add <Amazon-Link> 499 | dealctl recent
+exec sudo -u deal-app env DEAL_APP_DATA=/var/lib/deal-app /usr/local/bin/deal-server "$@"
