@@ -22,6 +22,7 @@ pub struct FeedEntry {
     pub merchant: Option<String>,
     pub merchant_price: Option<String>,
     pub image: Option<String>,
+    pub categories: Vec<String>,
     /// Beschreibung + Inhalt als HTML.
     pub html: String,
 }
@@ -151,6 +152,11 @@ fn entry_from_item(item: &rss::Item) -> FeedEntry {
         merchant: merchant.and_then(|m| m.attrs.get("name").cloned()),
         merchant_price: merchant.and_then(|m| m.attrs.get("price").cloned()),
         image: image.or_else(|| first_image(&html)),
+        categories: item
+            .categories()
+            .iter()
+            .map(|c| c.name().trim().to_string())
+            .collect(),
         html,
     }
 }
@@ -220,6 +226,15 @@ fn is_amazon_de(entry: &FeedEntry) -> bool {
     RE_AMAZON_WORD
         .captures_iter(&text)
         .any(|c| c.get(2).is_none() || c.get(1).is_some())
+}
+
+/// Passt der Eintrag zum Kategorie-Filter des Feeds (leer = alles)?
+pub fn matches_categories(entry: &FeedEntry, filter: &[String]) -> bool {
+    filter.is_empty()
+        || entry
+            .categories
+            .iter()
+            .any(|c| filter.iter().any(|f| f.eq_ignore_ascii_case(c)))
 }
 
 /// Feed-Eintrag in einen Deal umwandeln und filtern.
@@ -350,6 +365,9 @@ mod tests {
             e.image.as_deref(),
             Some("https://static.mydealz.de/threads/x/1.jpg")
         );
+        assert!(matches_categories(e, &["elektronik".into()]));
+        assert!(!matches_categories(e, &["Gaming".into()]));
+        assert!(matches_categories(e, &[]));
 
         let mut cfg = Config {
             min_discount_pct: 15,
@@ -398,7 +416,7 @@ mod tests {
             Reject::NotAmazon
         );
         assert_eq!(
-            to_deal(&entries[0], "x", &cfg, now() + 48 * 3600).unwrap_err(),
+            to_deal(&entries[0], "x", &cfg, now() + 72 * 3600).unwrap_err(),
             Reject::TooOld
         );
         let mut all = cfg.clone();
@@ -432,7 +450,7 @@ mod live {
     fn live_feeds() {
         let client = FeedClient::default();
         let cfg = Config {
-            feed_max_age_hours: 72,
+            feed_max_age_hours: 48,
             ..Default::default()
         };
         let now = chrono::Utc::now().timestamp();
@@ -442,6 +460,10 @@ mod live {
                     let mut stats: std::collections::HashMap<String, usize> = Default::default();
                     let mut accepted: Vec<FoundDeal> = Vec::new();
                     for e in &entries {
+                        if !matches_categories(e, &feed.categories) {
+                            *stats.entry("andere Kategorie".into()).or_default() += 1;
+                            continue;
+                        }
                         match to_deal(e, &feed.name, &cfg, now) {
                             Ok(d) => accepted.push(d),
                             Err(r) => *stats.entry(r.label().into()).or_default() += 1,

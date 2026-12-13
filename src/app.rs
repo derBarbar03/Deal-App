@@ -631,6 +631,7 @@ impl DealApp {
                             },
                             url: self.new_feed_url.trim().into(),
                             enabled: true,
+                            categories: Vec::new(),
                         });
                         self.new_feed_name.clear();
                         self.new_feed_url.clear();

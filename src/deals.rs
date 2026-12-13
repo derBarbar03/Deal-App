@@ -160,6 +160,7 @@ pub enum Reject {
     NotLowest90,
     NotAmazon,
     TooOld,
+    Category,
 }
 
 impl Reject {
@@ -173,6 +174,7 @@ impl Reject {
             Reject::NotLowest90 => "kein 90-T.-Tief",
             Reject::NotAmazon => "nicht Amazon",
             Reject::TooOld => "zu alt",
+            Reject::Category => "andere Kategorie",
         }
     }
 }

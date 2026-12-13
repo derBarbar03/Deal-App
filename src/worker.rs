@@ -395,6 +395,10 @@ impl Worker {
                 if seen_keys.contains(&key) || self.store.key_known(&key).unwrap_or(false) {
                     continue;
                 }
+                if !feeds::matches_categories(entry, &feed.categories) {
+                    *rejects.entry(Reject::Category).or_default() += 1;
+                    continue;
+                }
                 match feeds::to_deal(entry, &feed.name, &self.cfg, now) {
                     Ok(mut d) => {
                         seen_keys.insert(key);

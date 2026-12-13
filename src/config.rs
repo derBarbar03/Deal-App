@@ -66,6 +66,9 @@ pub struct FeedSource {
     pub name: String,
     pub url: String,
     pub enabled: bool,
+    /// Nur Beiträge dieser Feed-Kategorien (leer = alle), z. B. "Elektronik".
+    #[serde(default)]
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,7 +155,7 @@ impl Default for Config {
             feeds: default_feeds(),
             feed_interval_secs: 300,
             feeds_only_amazon: true,
-            feed_max_age_hours: 24,
+            feed_max_age_hours: 48,
 
             amazon_enabled: true,
             watch_interval_mins: 60,
@@ -174,7 +177,7 @@ impl Default for Config {
 }
 
 /// Aktuelle Format-Version der Einstellungen.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {
@@ -182,8 +185,17 @@ pub fn default_feeds() -> Vec<FeedSource> {
         name: format!("mydealz · {name}"),
         url: format!("https://www.mydealz.de/rss/gruppe/{slug}"),
         enabled,
+        categories: Vec::new(),
     };
     vec![
+        // Alle neuen Deals (ca. 30 pro Stunde) – schnellste Quelle, auf
+        // Elektronik/Gaming beschränkt.
+        FeedSource {
+            name: "mydealz · Alle neuen (Elektronik/Gaming)".into(),
+            url: "https://www.mydealz.de/rss/new".into(),
+            enabled: true,
+            categories: vec!["Elektronik".into(), "Gaming".into()],
+        },
         mydealz("hardware", "Hardware", true),
         mydealz("grafikkarten", "Grafikkarten", true),
         mydealz("prozessoren", "Prozessoren", true),
@@ -194,6 +206,13 @@ pub fn default_feeds() -> Vec<FeedSource> {
         mydealz("netzteile", "Netzteile", true),
         mydealz("pc-zubehoer", "PC-Zubehör", true),
         mydealz("computer", "Computer", true),
+        mydealz("monitor", "Monitore", true),
+        mydealz("laptop", "Laptops", true),
+        mydealz("tastatur", "Tastaturen", true),
+        mydealz("router", "Router", true),
+        mydealz("nas", "NAS", true),
+        mydealz("externe-festplatten", "Externe Festplatten", true),
+        mydealz("speicherkarten", "Speicherkarten", false),
         mydealz("elektronik", "Elektronik", false),
         mydealz("gaming", "Gaming", false),
         // Allgemeiner Deal-Blog: liefert überwiegend Nicht-PC-Deals.
@@ -201,6 +220,7 @@ pub fn default_feeds() -> Vec<FeedSource> {
             name: "DealDoktor (alle Kategorien)".into(),
             url: "https://www.dealdoktor.de/feed/".into(),
             enabled: false,
+            categories: Vec::new(),
         },
     ]
 }
@@ -255,6 +275,17 @@ impl Config {
         if self.config_version < 2 {
             self.demo_mode = false;
             self.keepa_enabled = !self.keepa_api_key.trim().is_empty();
+        }
+        // Version 3: weitere Standard-Feeds, längeres Zeitfenster.
+        if self.config_version < 3 {
+            for f in default_feeds() {
+                if !self.feeds.iter().any(|x| x.url == f.url) {
+                    self.feeds.push(f);
+                }
+            }
+            if self.feed_max_age_hours <= 24 {
+                self.feed_max_age_hours = 48;
+            }
         }
         self.config_version = CONFIG_VERSION;
         true
@@ -341,6 +372,15 @@ mod tests {
         assert!(cfg.feeds_enabled);
         assert!(!cfg.feeds.is_empty());
         assert!(!cfg.migrate(), "zweite Migration ändert nichts");
+
+        // Version 2 mit alter Feed-Liste bekommt die neuen Feeds dazu.
+        let v2 = r#"{"config_version":2,"feed_max_age_hours":24,"feeds":[
+            {"name":"eigener","url":"https://example.org/feed","enabled":true}]}"#;
+        let mut cfg: Config = serde_json::from_str(v2).unwrap();
+        assert!(cfg.migrate());
+        assert_eq!(cfg.feed_max_age_hours, 48);
+        assert_eq!(cfg.feeds[0].name, "eigener");
+        assert!(cfg.feeds.iter().any(|f| f.url.ends_with("/rss/new")));
 
         let mut no_key: Config = serde_json::from_str(r#"{"demo_mode":true}"#).unwrap();
         no_key.migrate();
