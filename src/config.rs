@@ -71,6 +71,11 @@ pub struct FeedSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Format-Version der Datei (für Migrationen alter Einstellungen).
+    /// Fehlt das Feld (Version 1), ist der Wert 0 statt des aktuellen Standards.
+    #[serde(default)]
+    pub config_version: u32,
+
     // --- Allgemeine Deal-Kriterien --------------------------------------
     /// Mindest-Rabatt gegenüber dem Durchschnittspreis in Prozent.
     pub min_discount_pct: u32,
@@ -133,6 +138,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: CONFIG_VERSION,
             min_discount_pct: 20,
             min_price_eur: 20.0,
             max_price_eur: 3000.0,
@@ -166,6 +172,9 @@ impl Default for Config {
         }
     }
 }
+
+/// Aktuelle Format-Version der Einstellungen.
+pub const CONFIG_VERSION: u32 = 2;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {
@@ -225,10 +234,30 @@ impl Config {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
+        let Some(mut cfg) = std::fs::read_to_string(Self::path())
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .and_then(|s| serde_json::from_str::<Config>(&s).ok())
+        else {
+            return Self::default();
+        };
+        if cfg.migrate() {
+            let _ = cfg.save();
+        }
+        cfg
+    }
+
+    /// Ältere Einstellungen auf das aktuelle Format bringen. `true` = geändert.
+    fn migrate(&mut self) -> bool {
+        if self.config_version >= CONFIG_VERSION {
+            return false;
+        }
+        // Version 1 kannte nur Keepa; der Demo-Modus war dort standardmäßig an.
+        if self.config_version < 2 {
+            self.demo_mode = false;
+            self.keepa_enabled = !self.keepa_api_key.trim().is_empty();
+        }
+        self.config_version = CONFIG_VERSION;
+        true
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -304,9 +333,17 @@ mod tests {
     fn old_config_files_still_load() {
         // Konfiguration aus Version 0.1 (nur Keepa-Felder).
         let old = r#"{"keepa_api_key":"abc","demo_mode":true,"poll_interval_secs":120}"#;
-        let cfg: Config = serde_json::from_str(old).unwrap();
+        let mut cfg: Config = serde_json::from_str(old).unwrap();
+        assert!(cfg.migrate());
         assert_eq!(cfg.keepa_api_key, "abc");
+        assert!(!cfg.demo_mode, "Demo-Modus aus Version 1 wird abgeschaltet");
+        assert!(cfg.keepa_enabled, "vorhandener Key aktiviert Keepa");
         assert!(cfg.feeds_enabled);
         assert!(!cfg.feeds.is_empty());
+        assert!(!cfg.migrate(), "zweite Migration ändert nichts");
+
+        let mut no_key: Config = serde_json::from_str(r#"{"demo_mode":true}"#).unwrap();
+        no_key.migrate();
+        assert!(!no_key.demo_mode && !no_key.keepa_enabled);
     }
 }

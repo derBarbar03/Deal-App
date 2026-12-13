@@ -203,7 +203,15 @@ impl DealApp {
 
             if self.cfg.demo_mode {
                 ui.separator();
-                ui.label(RichText::new("DEMO").color(ORANGE).strong());
+                if ui
+                    .button(RichText::new("DEMO-MODUS ✕").color(ORANGE).strong())
+                    .on_hover_text("Klicken, um den Demo-Modus auszuschalten")
+                    .clicked()
+                {
+                    self.draft = self.cfg.clone();
+                    self.draft.demo_mode = false;
+                    self.apply_settings();
+                }
             } else if self.cfg.keepa_active() {
                 ui.separator();
                 match self.tokens {
