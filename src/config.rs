@@ -60,6 +60,34 @@ pub struct Category {
     pub enabled: bool,
 }
 
+/// Sortierung der Deal-Liste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortOrder {
+    #[default]
+    Newest,
+    HighestDiscount,
+    TitleAz,
+    TitleZa,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 4] = [
+        SortOrder::Newest,
+        SortOrder::HighestDiscount,
+        SortOrder::TitleAz,
+        SortOrder::TitleZa,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortOrder::Newest => "Neueste zuerst",
+            SortOrder::HighestDiscount => "Höchster Rabatt",
+            SortOrder::TitleAz => "Titel A–Z",
+            SortOrder::TitleZa => "Titel Z–A",
+        }
+    }
+}
+
 /// Ein RSS-Feed als Deal-Quelle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedSource {
@@ -281,6 +309,10 @@ pub struct Config {
 
     // --- Serverbetrieb ---------------------------------------------------
     pub email: EmailConfig,
+
+    // --- Anzeige ---------------------------------------------------------
+    /// Sortierung der Deal-Liste (wird ohne "Speichern" übernommen).
+    pub view_sort: SortOrder,
 }
 
 impl Default for Config {
@@ -327,6 +359,7 @@ impl Default for Config {
             live_verify: true,
             mail_alerts: MailAlertConfig::default(),
             email: EmailConfig::default(),
+            view_sort: SortOrder::Newest,
         }
     }
 }

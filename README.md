@@ -52,6 +52,7 @@ Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist ni
 ## Bedienung
 
 - **Deals**: alle ungelesenen Deals. „✓ Gelesen“ (einzeln oder „Alle angezeigten als gelesen“) verschiebt sie in den Tab **Gelesen**, dort lassen sie sich wieder als ungelesen markieren
+- **Kategorien:** Jeder Deal wird anhand des Titels einer Kategorie zugeordnet (PC-Bauteile mit Grafikkarten, CPUs, Mainboards, RAM, SSDs, HDDs, Netzteilen, Gehäusen und Kühlung; Komplett-PCs; Notebooks & Tablets; Monitore; Zubehör & Peripherie; Netzwerk & NAS; Sonstiges). Die Liste lässt sich nach Haupt- oder Unterkategorie filtern und nach „Neueste“, „Höchster Rabatt“, „Titel A–Z“ oder „Titel Z–A“ sortieren
 - Deals von ausgeschlossenen Händlern/Plattformen (Standard: Google Play, App Store) werden nicht gemeldet und ausgeblendet
 - Jeder Deal zeigt Preis, Rabatt, Vergleichspreis, Quelle und Badges (Tiefstpreis, Wunschpreis, auf Amazon geprüft …). Buttons: gelesen, Beitrag öffnen, bei Amazon öffnen, Keepa-Preisverlauf, Geizhals, idealo, auf die Merkliste setzen
 - **Merkliste**: Amazon-Link oder ASIN einfügen, optional Wunschpreis. Zeigt aktuellen Preis, eigenen Ø, Tief-/Höchstwert und ein Verlaufsdiagramm

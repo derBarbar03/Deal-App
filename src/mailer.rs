@@ -202,6 +202,10 @@ pub fn render(d: &FoundDeal, cfg: &Config) -> (String, String, String) {
         source.push_str(&format!(" · Verkauf: {s}"));
     }
     facts.push(("Quelle".into(), source));
+    facts.push((
+        "Kategorie".into(),
+        crate::category::classify(&d.title).path(),
+    ));
     if let Some(n) = &d.note {
         facts.push(("Hinweis".into(), n.clone()));
     }

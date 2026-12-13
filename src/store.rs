@@ -13,7 +13,21 @@ pub struct StoredDeal {
     pub found_at: i64,
     /// Als gelesen markiert.
     pub read: bool,
+    /// Aus dem Titel erkannte Kategorie.
+    pub category: crate::category::Category,
     pub deal: FoundDeal,
+}
+
+impl StoredDeal {
+    pub fn new(id: i64, found_at: i64, read: bool, deal: FoundDeal) -> Self {
+        Self {
+            id,
+            found_at,
+            read,
+            category: crate::category::classify(&deal.title),
+            deal,
+        }
+    }
 }
 
 /// Ein Artikel der Merkliste inkl. Statistik aus den eigenen Messungen.
@@ -201,12 +215,9 @@ impl Store {
         Ok(rows
             .filter_map(Result::ok)
             .filter_map(|(id, found_at, read, json)| {
-                serde_json::from_str(&json).ok().map(|deal| StoredDeal {
-                    id,
-                    found_at,
-                    read,
-                    deal,
-                })
+                serde_json::from_str(&json)
+                    .ok()
+                    .map(|deal| StoredDeal::new(id, found_at, read, deal))
             })
             .collect())
     }

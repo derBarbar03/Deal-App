@@ -1,10 +1,11 @@
 //! egui-Oberfläche: Deal-Liste, Merkliste, Einstellungen, Status und Protokoll.
 
-use crate::config::{Category, Config, FeedSource, PriceType};
+use crate::config::{Category, Config, FeedSource, PriceType, SortOrder};
 use crate::deals::{FoundDeal, SourceKind, eur, parse_euro};
 use crate::keepa::TokenStatus;
 use crate::store::{Store, StoredDeal, WatchItem};
 use crate::worker::{self, AmazonState, Command, Event, Level, WorkerHandle};
+use deal_app::category::{self as cat, MainCategory};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -21,6 +22,32 @@ enum Tab {
     Deals,
     Read,
     Watchlist,
+}
+
+/// Kategorie-Filter der Deal-Liste.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum CatFilter {
+    All,
+    Main(MainCategory),
+    Sub(cat::Category),
+}
+
+impl CatFilter {
+    fn matches(self, c: cat::Category) -> bool {
+        match self {
+            CatFilter::All => true,
+            CatFilter::Main(m) => c.main() == m,
+            CatFilter::Sub(s) => c == s,
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            CatFilter::All => "Alle Kategorien".into(),
+            CatFilter::Main(m) => m.label().into(),
+            CatFilter::Sub(s) => s.path(),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -53,6 +80,7 @@ pub struct DealApp {
     show_log: bool,
     search: String,
     source_filter: SourceFilter,
+    cat_filter: CatFilter,
     min_view_discount: f32,
     new_cat_name: String,
     new_cat_id: String,
@@ -96,6 +124,7 @@ impl DealApp {
             show_log: false,
             search: String::new(),
             source_filter: SourceFilter::All,
+            cat_filter: CatFilter::All,
             min_view_discount: 0.0,
             new_cat_name: String::new(),
             new_cat_id: String::new(),
@@ -163,6 +192,29 @@ impl DealApp {
             .iter()
             .filter(|s| !s.read && self.shown(&s.deal))
             .count()
+    }
+
+    /// Sichtbare Deals (Indizes) nach der gewählten Reihenfolge sortieren.
+    fn sort_visible(&self, idx: &mut [usize]) {
+        let deals = &self.deals;
+        match self.cfg.view_sort {
+            SortOrder::Newest => idx.sort_by(|a, b| {
+                let (a, b) = (&deals[*a], &deals[*b]);
+                b.found_at.cmp(&a.found_at).then(b.id.cmp(&a.id))
+            }),
+            SortOrder::HighestDiscount => idx.sort_by(|a, b| {
+                let da = deals[*a].deal.discount_pct.unwrap_or(-1.0);
+                let db = deals[*b].deal.discount_pct.unwrap_or(-1.0);
+                db.total_cmp(&da)
+            }),
+            SortOrder::TitleAz | SortOrder::TitleZa => {
+                let key = |i: &usize| deal_app::deals::title_key(&deals[*i].deal.title);
+                idx.sort_by_cached_key(key);
+                if self.cfg.view_sort == SortOrder::TitleZa {
+                    idx.reverse();
+                }
+            }
+        }
     }
 
     /// Lokal markieren und dem Worker zum Speichern melden.
@@ -334,13 +386,75 @@ impl DealApp {
                     "Deals ohne bekannten Vergleichspreis werden nur bei 0 % angezeigt.",
                 );
         });
+        ui.horizontal(|ui| {
+            // Anzahl je Kategorie (im aktuellen Tab) für die Auswahlliste.
+            let mut counts: std::collections::HashMap<cat::Category, usize> = Default::default();
+            for s in self
+                .deals
+                .iter()
+                .filter(|s| s.read == read_tab && self.shown(&s.deal))
+            {
+                *counts.entry(s.category).or_default() += 1;
+            }
+            let main_count = |m: MainCategory| -> usize {
+                m.subs().map(|c| counts.get(&c).copied().unwrap_or(0)).sum()
+            };
+            let total: usize = counts.values().sum();
+            ui.label("Kategorie:");
+            egui::ComboBox::from_id_salt("cat_filter")
+                .width(260.0)
+                .height(560.0)
+                .selected_text(self.cat_filter.label())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.cat_filter,
+                        CatFilter::All,
+                        format!("Alle Kategorien ({total})"),
+                    );
+                    for m in MainCategory::ALL {
+                        let n = main_count(m);
+                        ui.selectable_value(
+                            &mut self.cat_filter,
+                            CatFilter::Main(m),
+                            RichText::new(format!("{} ({n})", m.label())).strong(),
+                        );
+                        let subs: Vec<_> = m.subs().collect();
+                        if subs.len() > 1 {
+                            for c in subs {
+                                let n = counts.get(&c).copied().unwrap_or(0);
+                                ui.selectable_value(
+                                    &mut self.cat_filter,
+                                    CatFilter::Sub(c),
+                                    format!("      {} ({n})", c.label()),
+                                );
+                            }
+                        }
+                    }
+                });
+            ui.label("Sortierung:");
+            let mut sort = self.cfg.view_sort;
+            egui::ComboBox::from_id_salt("sort_order")
+                .selected_text(sort.label())
+                .show_ui(ui, |ui| {
+                    for o in SortOrder::ALL {
+                        ui.selectable_value(&mut sort, o, o.label());
+                    }
+                });
+            if sort != self.cfg.view_sort {
+                self.cfg.view_sort = sort;
+                self.draft.view_sort = sort;
+                let _ = self.cfg.save();
+            }
+        });
 
         let needle = self.search.to_lowercase();
         let visible: Vec<usize> = self
             .deals
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.read == read_tab && self.shown(&s.deal))
+            .filter(|(_, s)| {
+                s.read == read_tab && self.shown(&s.deal) && self.cat_filter.matches(s.category)
+            })
             .map(|(i, s)| (i, &s.deal))
             .filter(|(_, d)| {
                 let source_ok = match self.source_filter {
@@ -358,6 +472,8 @@ impl DealApp {
             })
             .map(|(i, _)| i)
             .collect();
+        let mut visible = visible;
+        self.sort_visible(&mut visible);
 
         ui.horizontal(|ui| {
             let ids: Vec<i64> = visible.iter().map(|i| self.deals[*i].id).collect();
@@ -407,6 +523,7 @@ impl DealApp {
                     let s = &self.deals[i];
                     let ctx = CardCtx {
                         cfg: &self.cfg,
+                        category: s.category,
                         now,
                         id: s.id,
                         found_at: s.found_at,
@@ -606,9 +723,44 @@ impl DealApp {
     // Einstellungen
     // -----------------------------------------------------------------------
 
+    /// Speichern/Verwerfen-Leiste (oben und unten in den Einstellungen).
+    fn save_bar(&mut self, ui: &mut egui::Ui) {
+        let dirty = self.draft != self.cfg;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    dirty,
+                    egui::Button::new(RichText::new("💾 Speichern").strong()),
+                )
+                .clicked()
+            {
+                self.apply_settings();
+            }
+            if ui
+                .add_enabled(dirty, egui::Button::new("Verwerfen"))
+                .clicked()
+            {
+                self.draft = self.cfg.clone();
+            }
+            if dirty {
+                ui.label(
+                    RichText::new("ungespeicherte Änderungen")
+                        .color(ORANGE)
+                        .small(),
+                );
+            } else if let Some((t, msg)) = &self.save_msg
+                && t.elapsed() < Duration::from_secs(3)
+            {
+                ui.label(RichText::new(msg).color(GREEN));
+            }
+        });
+    }
+
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Einstellungen");
-        ui.add_space(4.0);
+        ui.add_space(2.0);
+        self.save_bar(ui);
+        ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
             let d = &mut self.draft;
 
@@ -960,23 +1112,7 @@ impl DealApp {
             });
 
             ui.add_space(8.0);
-            let dirty = self.draft != self.cfg;
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(dirty, egui::Button::new(RichText::new("Speichern").strong()))
-                    .clicked()
-                {
-                    self.apply_settings();
-                }
-                if ui.add_enabled(dirty, egui::Button::new("Verwerfen")).clicked() {
-                    self.draft = self.cfg.clone();
-                }
-                if let Some((t, msg)) = &self.save_msg
-                    && t.elapsed() < Duration::from_secs(3)
-                {
-                    ui.label(RichText::new(msg).color(GREEN));
-                }
-            });
+            self.save_bar(ui);
             ui.add_space(12.0);
             ui.collapsing("Verlauf", |ui| {
                 if ui.button("Gemeldete Deals löschen").clicked() {
@@ -1278,6 +1414,7 @@ fn price_chart(ui: &mut egui::Ui, points: &[(i64, i64)], target: Option<i64>) {
 
 struct CardCtx<'a> {
     cfg: &'a Config,
+    category: cat::Category,
     now: i64,
     id: i64,
     found_at: i64,
@@ -1447,6 +1584,7 @@ fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {
         if c.is_new {
             badge(ui, "NEU", BLUE);
         }
+        badge(ui, &c.category.path(), Color32::from_rgb(170, 140, 230));
         badge(ui, &d.source, Color32::GRAY);
         if let Some(m) = &d.merchant
             && d.kind == SourceKind::Feed

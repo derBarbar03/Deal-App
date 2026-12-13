@@ -229,12 +229,13 @@ fn recent(n: usize) -> Result<(), String> {
             })
             .unwrap_or_default();
         println!(
-            "{when}  {:>12}  {:>6}  {}  [{}]",
+            "{when}  {:>12}  {:>6}  {}  [{} · {}]",
             d.price.map(eur).unwrap_or_default(),
             d.discount_pct
                 .map(|x| format!("-{x:.0}%"))
                 .unwrap_or_default(),
             d.title,
+            s.category.path(),
             d.source
         );
     }

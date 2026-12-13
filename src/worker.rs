@@ -396,12 +396,7 @@ impl Worker {
         let mut stored = Vec::with_capacity(deals.len());
         for d in &deals {
             match self.store.insert(d, now) {
-                Ok(id) => stored.push(StoredDeal {
-                    id,
-                    found_at: now,
-                    read: false,
-                    deal: d.clone(),
-                }),
+                Ok(id) => stored.push(StoredDeal::new(id, now, false, d.clone())),
                 Err(e) => self
                     .out
                     .log(Level::Error, format!("Speichern fehlgeschlagen: {e}")),

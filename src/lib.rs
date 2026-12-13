@@ -3,6 +3,7 @@
 //! Linux-Serverprogramm (`deal-server`, Feature `server`).
 
 pub mod amazon;
+pub mod category;
 pub mod config;
 pub mod deals;
 pub mod demo;
