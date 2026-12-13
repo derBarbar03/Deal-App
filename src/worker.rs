@@ -30,6 +30,8 @@ const AMAZON_PAUSE_MIN: Duration = Duration::from_secs(30 * 60);
 const AMAZON_PAUSE_MAX: Duration = Duration::from_secs(4 * 3600);
 /// Mindestzeitraum der eigenen Messungen, bevor deren Durchschnitt zählt.
 const WATCH_MIN_SPAN_SECS: i64 = 12 * 3600;
+/// Zeitraum, in dem ein Deal mit gleichem Titel (anderes Portal) nicht erneut gemeldet wird.
+const TITLE_DEDUPE_SECS: i64 = 72 * 3600;
 /// Höchstzahl wartender Amazon-Nachprüfungen.
 const MAX_VERIFY_QUEUE: usize = 300;
 
@@ -151,6 +153,9 @@ struct Worker {
     verify_queue: VecDeque<FoundDeal>,
     /// Bereits aufgelöste ASINs von Feed-Beiträgen (Schlüssel → ASIN).
     asin_cache: HashMap<String, Option<String>>,
+    /// Titel-Schlüssel kürzlich gemeldeter Deals (→ Fundzeitpunkt), um denselben
+    /// Deal aus mydealz und preisjaeger nur einmal zu melden.
+    recent_titles: HashMap<String, i64>,
 }
 
 impl Worker {
@@ -173,12 +178,19 @@ impl Worker {
             amazon_last_ok: None,
             verify_queue: VecDeque::new(),
             asin_cache: HashMap::new(),
+            recent_titles: HashMap::new(),
         }
     }
 
     fn run(mut self, rx: Receiver<Command>) {
         match self.store.recent(500) {
-            Ok(h) => self.out.send(Event::History(h)),
+            Ok(h) => {
+                for s in &h {
+                    self.recent_titles
+                        .insert(deals::title_key(&s.deal.title), s.found_at);
+                }
+                self.out.send(Event::History(h))
+            }
             Err(e) => self
                 .out
                 .log(Level::Error, format!("Verlauf nicht lesbar: {e}")),
@@ -333,6 +345,10 @@ impl Worker {
                 .total_cmp(&a.discount_pct.unwrap_or(0.0))
         });
         let now = unix_now();
+        for d in &deals {
+            self.recent_titles.insert(deals::title_key(&d.title), now);
+        }
+
         let mut stored = Vec::with_capacity(deals.len());
         for d in &deals {
             match self.store.insert(d, now) {
@@ -395,6 +411,7 @@ impl Worker {
             self.verify_queue.iter().map(|d| d.key.clone()).collect();
         let mut rejects: HashMap<Reject, usize> = HashMap::new();
         let mut candidates = Vec::new();
+        let mut seen_titles: HashSet<String> = HashSet::new();
         let (mut total, mut failed) = (0, 0);
 
         for (i, feed) in feeds.iter().enumerate() {
@@ -431,6 +448,17 @@ impl Worker {
                 match converted {
                     Ok(mut d) => {
                         seen_keys.insert(key);
+                        let tk = deals::title_key(&d.title);
+                        if seen_titles.contains(&tk)
+                            || self
+                                .recent_titles
+                                .get(&tk)
+                                .is_some_and(|t| now - t < TITLE_DEDUPE_SECS)
+                        {
+                            *rejects.entry(Reject::Duplicate).or_default() += 1;
+                            continue;
+                        }
+                        seen_titles.insert(tk);
                         if d.asin.is_empty()
                             && (d.pending_link.is_some() || d.merchant.as_deref() == Some("Amazon"))
                         {

@@ -183,6 +183,7 @@ pub enum Reject {
     NotLowest90,
     NotAmazon,
     TooOld,
+    Duplicate,
     Category,
     Author,
     NoAsin,
@@ -201,6 +202,7 @@ impl Reject {
             Reject::NotLowest90 => "kein 90-T.-Tief",
             Reject::NotAmazon => "nicht Amazon",
             Reject::TooOld => "zu alt",
+            Reject::Duplicate => "schon gemeldet (anderes Portal)",
             Reject::Category => "andere Kategorie",
             Reject::Author => "anderer Autor",
             Reject::NoAsin => "keine ASIN",
@@ -208,6 +210,22 @@ impl Reject {
             Reject::ExcludedMerchant => "ausgeschlossener Händler",
         }
     }
+}
+
+/// Vergleichsschlüssel für Titel, um denselben Deal aus verschiedenen Portalen
+/// zu erkennen: ohne "[…]"-Zusätze, nur Buchstaben/Ziffern, kleingeschrieben, gekürzt.
+pub fn title_key(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in title.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 && c.is_alphanumeric() => out.extend(c.to_lowercase()),
+            _ => {}
+        }
+    }
+    out.chars().take(48).collect()
 }
 
 /// Aussagekraft eines Vergleichspreises (höher = besser).
@@ -539,6 +557,15 @@ mod tests {
             "Samsung+990+Pro+f%C3%BCr"
         );
         assert!(geizhals_url("Samsung 990 Pro").ends_with("fs=Samsung+990+Pro"));
+    }
+
+    #[test]
+    fn title_keys_match_across_portals() {
+        assert_eq!(
+            title_key("[Amazon] ASUS TUF Gaming 850W Gold EVO Gaming-Netzteil"),
+            title_key("ASUS TUF Gaming 850W Gold EVO Gaming Netzteil")
+        );
+        assert_ne!(title_key("RTX 5070"), title_key("RTX 5080"));
     }
 
     #[test]

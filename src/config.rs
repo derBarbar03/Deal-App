@@ -256,7 +256,7 @@ impl Default for Config {
 }
 
 /// Aktuelle Format-Version der Einstellungen.
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {
@@ -264,6 +264,13 @@ pub fn default_feeds() -> Vec<FeedSource> {
         name: format!("mydealz · {name}"),
         url: format!("https://www.mydealz.de/rss/gruppe/{slug}"),
         enabled,
+        categories: Vec::new(),
+        authors: Vec::new(),
+    };
+    let preisjaeger = |slug: &str, name: &str| FeedSource {
+        name: format!("preisjaeger · {name}"),
+        url: format!("https://www.preisjaeger.at/rss/gruppe/{slug}"),
+        enabled: true,
         categories: Vec::new(),
         authors: Vec::new(),
     };
@@ -305,6 +312,24 @@ pub fn default_feeds() -> Vec<FeedSource> {
         mydealz("speicherkarten", "Speicherkarten", false),
         mydealz("elektronik", "Elektronik", false),
         mydealz("gaming", "Gaming", false),
+        // preisjaeger.at: österreichische Schwesterseite von mydealz, viele amazon.de-Deals.
+        FeedSource {
+            name: "preisjaeger · Alle neuen (Elektronik/Gaming)".into(),
+            url: "https://www.preisjaeger.at/rss/new".into(),
+            enabled: true,
+            categories: vec!["Elektronik".into(), "Gaming".into()],
+            authors: Vec::new(),
+        },
+        preisjaeger("grafikkarten", "Grafikkarten"),
+        preisjaeger("prozessoren", "Prozessoren"),
+        preisjaeger("mainboards", "Mainboards"),
+        preisjaeger("arbeitsspeicher", "Arbeitsspeicher"),
+        preisjaeger("ssd", "SSD"),
+        preisjaeger("monitor", "Monitore"),
+        preisjaeger("laptop", "Laptops"),
+        preisjaeger("tastatur", "Tastaturen"),
+        preisjaeger("pc-zubehoer", "PC-Zubehör"),
+        preisjaeger("computer", "Computer"),
         // Allgemeiner Deal-Blog: liefert überwiegend Nicht-PC-Deals.
         FeedSource {
             name: "DealDoktor (alle Kategorien)".into(),
