@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::deals::{self, FoundDeal, Reject, SourceKind};
 use crate::feeds::{self, FeedClient};
 use crate::keepa::{DOMAIN_DE, DealQuery, KeepaClient, KeepaDeal, KeepaError, TokenStatus};
-use crate::store::{Store, WatchItem};
+use crate::store::{Store, StoredDeal, WatchItem};
 use crate::{demo, notifier};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -31,9 +31,11 @@ const WATCH_MIN_SPAN_SECS: i64 = 12 * 3600;
 const MAX_VERIFY_QUEUE: usize = 300;
 
 pub enum Command {
-    UpdateConfig(Config),
+    UpdateConfig(Box<Config>),
     PollNow,
     ClearHistory,
+    /// Deals (IDs) als gelesen (`true`) bzw. ungelesen markieren.
+    MarkRead(Vec<i64>, bool),
     AddWatch {
         input: String,
         target: Option<i64>,
@@ -65,9 +67,9 @@ pub struct AmazonState {
 
 pub enum Event {
     /// Gespeicherte Deals beim Start.
-    History(Vec<(i64, FoundDeal)>),
+    History(Vec<StoredDeal>),
     /// Neu gefundene Deals (Fundzeitpunkt, Deal).
-    NewDeals(Vec<(i64, FoundDeal)>),
+    NewDeals(Vec<StoredDeal>),
     Tokens(TokenStatus),
     Busy(bool),
     Schedule {
@@ -210,7 +212,7 @@ impl Worker {
                 let key_changed = c.keepa_api_key != self.cfg.keepa_api_key;
                 let keepa_toggled = c.keepa_active() != self.cfg.keepa_active();
                 let feeds_changed = c.feeds != self.cfg.feeds || c.feeds_enabled != self.cfg.feeds_enabled;
-                self.cfg = c;
+                self.cfg = *c;
                 if key_changed {
                     self.rebuild_keepa();
                     self.refresh_tokens();
@@ -232,6 +234,11 @@ impl Worker {
                 self.feeds_next = Instant::now();
                 // Eine manuelle Prüfung hebt eine Amazon-Pause nicht auf.
                 self.amazon_next = self.amazon_earliest();
+            }
+            Command::MarkRead(ids, read) => {
+                if let Err(e) = self.store.set_read(&ids, read) {
+                    self.out.log(Level::Error, format!("Speichern fehlgeschlagen: {e}"));
+                }
             }
             Command::ClearHistory => match self.store.clear() {
                 Ok(()) => self.out.log(Level::Info, "Verlauf gelöscht"),
@@ -318,10 +325,18 @@ impl Worker {
                 .total_cmp(&a.discount_pct.unwrap_or(0.0))
         });
         let now = unix_now();
+        let mut stored = Vec::with_capacity(deals.len());
         for d in &deals {
-            if let Err(e) = self.store.insert(d, now) {
-                self.out
-                    .log(Level::Error, format!("Speichern fehlgeschlagen: {e}"));
+            match self.store.insert(d, now) {
+                Ok(id) => stored.push(StoredDeal {
+                    id,
+                    found_at: now,
+                    read: false,
+                    deal: d.clone(),
+                }),
+                Err(e) => self
+                    .out
+                    .log(Level::Error, format!("Speichern fehlgeschlagen: {e}")),
             }
         }
         if self.cfg.notifications {
@@ -332,9 +347,7 @@ impl Worker {
                 notifier::notify_summary(deals.len());
             }
         }
-        self.out.send(Event::NewDeals(
-            deals.into_iter().map(|d| (now, d)).collect(),
-        ));
+        self.out.send(Event::NewDeals(stored));
     }
 
     /// Wurde dieser Artikel in den letzten 24 h schon zu einem ähnlichen Preis gemeldet?

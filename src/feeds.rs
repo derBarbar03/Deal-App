@@ -119,7 +119,10 @@ impl FeedClient {
                         Err("reddit verlangt eine Browser-Prüfung (JavaScript) – wird nicht umgangen".into())
                     } else if entries.is_empty() {
                         save_debug_file("reddit.html", &page);
-                        Err("Seite geladen, aber keine Beiträge erkannt (gespeichert unter debug/reddit.html)".into())
+                        Err(format!(
+                            "Seite geladen, aber keine Beiträge erkannt – {} (gespeichert unter debug/reddit.html)",
+                            page_summary(&page)
+                        ))
                     } else {
                         Ok(entries)
                     }
@@ -249,6 +252,30 @@ fn save_debug_file(name: &str, content: &str) {
     if std::fs::create_dir_all(&dir).is_ok() {
         let _ = std::fs::write(dir.join(name), content);
     }
+}
+
+/// Seitentitel und Textanfang einer Webseite für Fehlermeldungen.
+pub fn page_summary(page: &str) -> String {
+    use scraper::{Html, Selector};
+    let doc = Html::parse_document(page);
+    let title = Selector::parse("title")
+        .ok()
+        .and_then(|s| doc.select(&s).next().map(|t| t.text().collect::<String>()))
+        .unwrap_or_default();
+    let body = Selector::parse("body")
+        .ok()
+        .and_then(|s| doc.select(&s).next())
+        .map(|b| {
+            b.text()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let snippet: String = body.chars().take(160).collect();
+    format!("Titel: „{}“, Text: „{snippet}“", title.trim())
 }
 
 /// reddit-Bot-Prüfung: Seite, die per JavaScript eine "solution" berechnet.
@@ -681,6 +708,9 @@ pub fn to_deal(
     {
         return Err(Reject::TooOld);
     }
+    if cfg.merchant_excluded(entry.merchant.as_deref(), &entry.title) {
+        return Err(Reject::ExcludedMerchant);
+    }
     let amazon = is_amazon_de(entry);
     // Link auf einen Amazon-Shop eines anderen Landes (oder Kurzlink): Der Artikel
     // wird später auf amazon.de gesucht und nur mit deutschem Preis gemeldet.
@@ -1066,6 +1096,12 @@ mod tests {
         .unwrap();
         assert_eq!(d.pending_link.as_deref(), Some("https://amzn.to/3abcDEF"));
         assert!(parse_reddit_html("<html>blocked</html>").is_empty());
+        assert_eq!(
+            page_summary(
+                "<html><head><title> Over 18? </title></head><body><p>Are you\n 18?</p></body></html>"
+            ),
+            "Titel: „Over 18?“, Text: „Are you 18?“"
+        );
         let challenge = r#"<form><input name="solution"></form><script>e.elements.namedItem("solution").value=n</script>"#;
         assert!(is_reddit_challenge(challenge));
         assert!(!is_reddit_challenge(new_ui));

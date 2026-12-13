@@ -187,6 +187,7 @@ pub enum Reject {
     Author,
     NoAsin,
     NotOnAmazonDe,
+    ExcludedMerchant,
 }
 
 impl Reject {
@@ -204,6 +205,7 @@ impl Reject {
             Reject::Author => "anderer Autor",
             Reject::NoAsin => "keine ASIN",
             Reject::NotOnAmazonDe => "nicht auf Amazon.de",
+            Reject::ExcludedMerchant => "ausgeschlossener Händler",
         }
     }
 }

@@ -5,6 +5,17 @@ use crate::deals::{FoundDeal, SourceKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
+/// Ein gespeicherter (gemeldeter) Deal.
+#[derive(Debug, Clone)]
+pub struct StoredDeal {
+    pub id: i64,
+    /// Unix-Sekunden der Meldung.
+    pub found_at: i64,
+    /// Als gelesen markiert.
+    pub read: bool,
+    pub deal: FoundDeal,
+}
+
 /// Ein Artikel der Merkliste inkl. Statistik aus den eigenen Messungen.
 #[derive(Debug, Clone, Default)]
 pub struct WatchItem {
@@ -87,6 +98,13 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS idx_history ON price_history(asin, ts);",
         )?;
+        // Spalte "read" (gelesen) nachrüsten, falls die Datenbank älter ist.
+        let has_read: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('deals') WHERE name = 'read'")?
+            .exists([])?;
+        if !has_read {
+            conn.execute_batch("ALTER TABLE deals ADD COLUMN read INTEGER NOT NULL DEFAULT 0;")?;
+        }
         Ok(Self { conn })
     }
 
@@ -94,18 +112,31 @@ impl Store {
     // Gemeldete Deals
     // -----------------------------------------------------------------------
 
-    pub fn insert(&self, deal: &FoundDeal, found_at: i64) -> rusqlite::Result<()> {
+    /// Speichert einen gemeldeten Deal und gibt seine ID zurück.
+    pub fn insert(&self, deal: &FoundDeal, found_at: i64) -> rusqlite::Result<i64> {
         let data = serde_json::to_string(deal).unwrap_or_default();
         let price = deal.price.unwrap_or(-1);
         self.conn.execute(
             "INSERT INTO deals (asin, price_type, price, found_at, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![deal.dedupe_key(), group_of(deal), price, found_at, data],
         )?;
+        let id = self.conn.last_insert_rowid();
         if !deal.asin.is_empty() && price > 0 {
             self.conn.execute(
                 "INSERT INTO deal_asins (asin, price, found_at) VALUES (?1, ?2, ?3)",
                 params![deal.asin, price, found_at],
             )?;
+        }
+        Ok(id)
+    }
+
+    /// Deals als gelesen bzw. ungelesen markieren.
+    pub fn set_read(&self, ids: &[i64], read: bool) -> rusqlite::Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("UPDATE deals SET read = ?2 WHERE id = ?1")?;
+        for id in ids {
+            stmt.execute(params![id, read as i64])?;
         }
         Ok(())
     }
@@ -154,17 +185,29 @@ impl Store {
             .map(Option::flatten)
     }
 
-    /// Die neuesten Deals, jeweils mit Fundzeitpunkt.
-    pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<(i64, FoundDeal)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT found_at, data FROM deals ORDER BY found_at DESC, id DESC LIMIT ?1")?;
+    /// Die neuesten Deals.
+    pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<StoredDeal>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, found_at, read, data FROM deals ORDER BY found_at DESC, id DESC LIMIT ?1",
+        )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, String>(3)?,
+            ))
         })?;
         Ok(rows
             .filter_map(Result::ok)
-            .filter_map(|(t, json)| serde_json::from_str(&json).ok().map(|d| (t, d)))
+            .filter_map(|(id, found_at, read, json)| {
+                serde_json::from_str(&json).ok().map(|deal| StoredDeal {
+                    id,
+                    found_at,
+                    read,
+                    deal,
+                })
+            })
             .collect())
     }
 
@@ -361,7 +404,12 @@ mod tests {
         );
         assert!(s.key_known("B0TEST").unwrap());
         assert!(!s.key_known("feed:x").unwrap());
-        assert_eq!(s.recent(10).unwrap().len(), 2);
+        let recent = s.recent(10).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert!(recent.iter().all(|d| !d.read));
+        s.set_read(&[recent[0].id], true).unwrap();
+        let recent = s.recent(10).unwrap();
+        assert!(recent[0].read && !recent[1].read);
     }
 
     #[test]

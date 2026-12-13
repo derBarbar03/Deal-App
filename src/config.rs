@@ -92,6 +92,8 @@ pub struct Config {
     pub include_keywords: String,
     /// Keines dieser Wörter darf im Titel vorkommen.
     pub exclude_keywords: String,
+    /// Deals dieser Händler/Plattformen ausblenden (kommagetrennt).
+    pub excluded_merchants: String,
     /// Windows-Benachrichtigungen anzeigen.
     pub notifications: bool,
     /// Gleichen Artikel erst wieder melden, wenn er um so viele Prozent
@@ -150,6 +152,7 @@ impl Default for Config {
             max_price_eur: 3000.0,
             include_keywords: String::new(),
             exclude_keywords: "hülle, case für, schutzfolie, kabel, adapter".into(),
+            excluded_merchants: "Google Play, App Store".into(),
             notifications: true,
             renotify_drop_pct: 3,
             partner_tag: String::new(),
@@ -355,6 +358,18 @@ impl Config {
             .any(|w| lower.contains(w.as_str()))
     }
 
+    /// Stammt der Deal von einem ausgeschlossenen Händler? Geprüft werden der
+    /// Händlername und Kennzeichnungen im Titel wie "[Google Play Store Android]".
+    pub fn merchant_excluded(&self, merchant: Option<&str>, title: &str) -> bool {
+        let title = title.to_lowercase();
+        let merchant = merchant.unwrap_or_default().to_lowercase();
+        split_words(&self.excluded_merchants).iter().any(|w| {
+            (!merchant.is_empty() && merchant.contains(w.as_str()))
+                || title.contains(&format!("[{w}"))
+                || title.contains(&format!("{w}]"))
+        })
+    }
+
     /// Liegt der Preis (Cent) im eingestellten Bereich?
     pub fn price_in_range(&self, cents: i64) -> bool {
         let eur = cents as f64 / 100.0;
@@ -372,6 +387,17 @@ fn split_words(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excludes_app_stores() {
+        let cfg = Config::default();
+        assert!(cfg.merchant_excluded(Some("Google Play"), "Spiel kostenlos"));
+        assert!(cfg.merchant_excluded(Some("App Store"), "App"));
+        assert!(cfg.merchant_excluded(None, "[Google Play Store Android] Lulla Baby"));
+        assert!(cfg.merchant_excluded(None, "Watch Face [App Store]"));
+        assert!(!cfg.merchant_excluded(Some("Amazon"), "Samsung SSD"));
+        assert!(!cfg.merchant_excluded(None, "Monitor mit App-Steuerung"));
+    }
 
     #[test]
     fn old_config_files_still_load() {

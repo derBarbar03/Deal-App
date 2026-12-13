@@ -47,7 +47,9 @@ Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist ni
 
 ## Bedienung
 
-- **Deals**: alle gemeldeten Deals mit Preis, Rabatt, Vergleichspreis, Quelle und Badges (Tiefstpreis, Wunschpreis, auf Amazon geprüft …). Buttons: Beitrag öffnen, bei Amazon öffnen, Keepa-Preisverlauf, auf die Merkliste setzen
+- **Deals**: alle ungelesenen Deals. „✓ Gelesen“ (einzeln oder „Alle angezeigten als gelesen“) verschiebt sie in den Tab **Gelesen**, dort lassen sie sich wieder als ungelesen markieren
+- Deals von ausgeschlossenen Händlern/Plattformen (Standard: Google Play, App Store) werden nicht gemeldet und ausgeblendet
+- Jeder Deal zeigt mit Preis, Rabatt, Vergleichspreis, Quelle und Badges (Tiefstpreis, Wunschpreis, auf Amazon geprüft …). Buttons: Beitrag öffnen, bei Amazon öffnen, Keepa-Preisverlauf, auf die Merkliste setzen
 - **Merkliste**: Amazon-Link oder ASIN einfügen, optional Wunschpreis. Zeigt aktuellen Preis, eigenen Ø, Tief-/Höchstwert und ein Verlaufsdiagramm
 - **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Amazon-Abfrage, Keepa (optional), Benachrichtigungen
 - **Protokoll**: was bei jeder Abfrage gefunden bzw. warum etwas verworfen wurde

@@ -3,7 +3,7 @@
 use crate::config::{Category, Config, FeedSource, PriceType};
 use crate::deals::{FoundDeal, SourceKind, eur, parse_euro};
 use crate::keepa::TokenStatus;
-use crate::store::WatchItem;
+use crate::store::{Store, StoredDeal, WatchItem};
 use crate::worker::{self, AmazonState, Command, Event, Level, WorkerHandle};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::collections::{HashSet, VecDeque};
@@ -34,6 +34,7 @@ mod tests {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Tab {
     Deals,
+    Read,
     Watchlist,
 }
 
@@ -50,11 +51,12 @@ pub struct DealApp {
     draft: Config,
     worker: WorkerHandle,
     tab: Tab,
-    deals: Vec<(i64, FoundDeal)>,
+    deals: Vec<StoredDeal>,
+    /// Eigene Datenbankverbindung, um "gelesen" sofort zu speichern.
+    store: Option<Store>,
     watchlist: Vec<WatchItem>,
     watch_asins: HashSet<String>,
     started_at: i64,
-    unseen: usize,
     log: VecDeque<(chrono::DateTime<chrono::Local>, Level, String)>,
     tokens: Option<TokenStatus>,
     busy: bool,
@@ -80,21 +82,19 @@ pub struct DealApp {
 impl DealApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
-        let worker = worker::spawn(
-            cfg.clone(),
-            Config::dir().join("deals.db"),
-            cc.egui_ctx.clone(),
-        );
+        let db_path = Config::dir().join("deals.db");
+        let worker = worker::spawn(cfg.clone(), db_path.clone(), cc.egui_ctx.clone());
+        let store = Store::open(&db_path).ok();
         Self {
             draft: cfg.clone(),
             cfg,
             worker,
             tab: Tab::Deals,
             deals: Vec::new(),
+            store,
             watchlist: Vec::new(),
             watch_asins: HashSet::new(),
             started_at: chrono::Utc::now().timestamp(),
-            unseen: 0,
             log: VecDeque::new(),
             tokens: None,
             busy: false,
@@ -123,7 +123,6 @@ impl DealApp {
             match ev {
                 Event::History(h) => self.deals = h,
                 Event::NewDeals(mut new) => {
-                    self.unseen += new.len();
                     new.append(&mut self.deals);
                     self.deals = new;
                     self.deals.truncate(MAX_DEALS);
@@ -163,6 +162,38 @@ impl DealApp {
         let _ = self.worker.tx.send(cmd);
     }
 
+    /// Deal anzeigen? (ausgeschlossene Händler werden auch nachträglich ausgeblendet)
+    fn shown(&self, d: &FoundDeal) -> bool {
+        !self.cfg.merchant_excluded(d.merchant.as_deref(), &d.title)
+    }
+
+    fn unread_count(&self) -> usize {
+        self.deals
+            .iter()
+            .filter(|s| !s.read && self.shown(&s.deal))
+            .count()
+    }
+
+    /// Lokal markieren und dem Worker zum Speichern melden.
+    fn mark_read(&mut self, ids: Vec<i64>, read: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        for s in &mut self.deals {
+            if ids.contains(&s.id) {
+                s.read = read;
+            }
+        }
+        // Sofort speichern; nur falls das nicht geht, über den Worker.
+        let saved = self
+            .store
+            .as_ref()
+            .is_some_and(|s| s.set_read(&ids, read).is_ok());
+        if !saved {
+            self.send(Command::MarkRead(ids, read));
+        }
+    }
+
     fn apply_settings(&mut self) {
         self.cfg = self.draft.clone();
         let msg = match self.cfg.save() {
@@ -170,7 +201,7 @@ impl DealApp {
             Err(e) => format!("Speichern fehlgeschlagen: {e}"),
         };
         self.save_msg = Some((Instant::now(), msg));
-        self.send(Command::UpdateConfig(self.cfg.clone()));
+        self.send(Command::UpdateConfig(Box::new(self.cfg.clone())));
     }
 
     // -----------------------------------------------------------------------
@@ -278,7 +309,8 @@ impl DealApp {
     // Deal-Liste
     // -----------------------------------------------------------------------
 
-    fn deal_list(&mut self, ui: &mut egui::Ui) {
+    /// Deal-Liste; `read_tab` = Tab "Gelesen" (nur gelesene), sonst nur ungelesene.
+    fn deal_list(&mut self, ui: &mut egui::Ui, read_tab: bool) {
         ui.horizontal(|ui| {
             ui.label("🔍");
             ui.add(
@@ -308,18 +340,16 @@ impl DealApp {
                 .on_hover_text(
                     "Deals ohne bekannten Vergleichspreis werden nur bei 0 % angezeigt.",
                 );
-            if self.unseen > 0 && ui.button(format!("{} neu ✓", self.unseen)).clicked() {
-                self.unseen = 0;
-            }
         });
-        ui.separator();
 
         let needle = self.search.to_lowercase();
         let visible: Vec<usize> = self
             .deals
             .iter()
             .enumerate()
-            .filter(|(_, (_, d))| {
+            .filter(|(_, s)| s.read == read_tab && self.shown(&s.deal))
+            .map(|(i, s)| (i, &s.deal))
+            .filter(|(_, d)| {
                 let source_ok = match self.source_filter {
                     SourceFilter::All => true,
                     SourceFilter::Feeds => d.kind == SourceKind::Feed,
@@ -335,14 +365,40 @@ impl DealApp {
             .map(|(i, _)| i)
             .collect();
 
+        ui.horizontal(|ui| {
+            let ids: Vec<i64> = visible.iter().map(|i| self.deals[*i].id).collect();
+            let (label, hover) = if read_tab {
+                (
+                    "↺ Alle angezeigten als ungelesen",
+                    "Zurück in den Tab „Deals“ verschieben",
+                )
+            } else {
+                (
+                    "✓ Alle angezeigten als gelesen",
+                    "In den Tab „Gelesen“ verschieben",
+                )
+            };
+            if ui
+                .add_enabled(!ids.is_empty(), egui::Button::new(label))
+                .on_hover_text(hover)
+                .clicked()
+            {
+                self.mark_read(ids, !read_tab);
+            }
+        });
+        ui.separator();
+
         if visible.is_empty() {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
-                if self.deals.is_empty() {
+                if read_tab {
+                    ui.label(RichText::new("Noch keine gelesenen Deals.").size(18.0));
+                    ui.label("Mit „✓ Gelesen“ an einem Deal landet er hier.");
+                } else if self.deals.is_empty() {
                     ui.label(RichText::new("Noch keine Deals gefunden.").size(18.0));
                     ui.label("Die App prüft regelmäßig im Hintergrund und meldet sich per Windows-Benachrichtigung.");
                 } else {
-                    ui.label("Keine Deals passen zum Filter.");
+                    ui.label("Keine ungelesenen Deals (bzw. keine passen zum Filter).");
                 }
             });
             return;
@@ -354,22 +410,27 @@ impl DealApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for i in visible {
-                    let (found_at, deal) = &self.deals[i];
+                    let s = &self.deals[i];
                     let ctx = CardCtx {
                         cfg: &self.cfg,
                         now,
-                        found_at: *found_at,
-                        is_new: *found_at >= self.started_at,
-                        on_watchlist: self.watch_asins.contains(&deal.asin),
+                        id: s.id,
+                        found_at: s.found_at,
+                        read: s.read,
+                        is_new: !s.read && s.found_at >= self.started_at,
+                        on_watchlist: self.watch_asins.contains(&s.deal.asin),
                     };
-                    if let Some(a) = deal_card(ui, &ctx, deal) {
+                    if let Some(a) = deal_card(ui, &ctx, &s.deal) {
                         actions.push(a);
                     }
                     ui.add_space(6.0);
                 }
             });
         for a in actions {
-            self.send(a);
+            match a {
+                Command::MarkRead(ids, read) => self.mark_read(ids, read),
+                other => self.send(other),
+            }
         }
     }
 
@@ -583,6 +644,12 @@ impl DealApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut d.include_keywords)
                         .hint_text("ssd, rtx, ryzen, monitor")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label("Händler/Plattformen ausblenden (kommagetrennt):");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.excluded_merchants)
+                        .hint_text("Google Play, App Store")
                         .desired_width(f32::INFINITY),
                 );
                 ui.label("Titel darf keines enthalten:");
@@ -826,7 +893,6 @@ impl DealApp {
                 if ui.button("Gemeldete Deals löschen").clicked() {
                     self.send(Command::ClearHistory);
                     self.deals.clear();
-                    self.unseen = 0;
                 }
                 ui.label(
                     RichText::new(format!("Daten: {}", Config::dir().display()))
@@ -863,8 +929,9 @@ impl eframe::App for DealApp {
         // Countdown in der Kopfzeile aktualisieren.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
-        let title = if self.unseen > 0 {
-            format!("Deal-App ({} neu)", self.unseen)
+        let unread = self.unread_count();
+        let title = if unread > 0 {
+            format!("Deal-App ({unread} ungelesen)")
         } else {
             "Deal-App".to_string()
         };
@@ -890,8 +957,8 @@ impl eframe::App for DealApp {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                let deals_label = if self.unseen > 0 {
-                    format!("Deals ({} neu)", self.unseen)
+                let deals_label = if unread > 0 {
+                    format!("Deals ({unread})")
                 } else {
                     "Deals".into()
                 };
@@ -899,6 +966,16 @@ impl eframe::App for DealApp {
                     &mut self.tab,
                     Tab::Deals,
                     RichText::new(deals_label).size(16.0),
+                );
+                let read_count = self
+                    .deals
+                    .iter()
+                    .filter(|s| s.read && self.shown(&s.deal))
+                    .count();
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Read,
+                    RichText::new(format!("Gelesen ({read_count})")).size(16.0),
                 );
                 ui.selectable_value(
                     &mut self.tab,
@@ -908,7 +985,8 @@ impl eframe::App for DealApp {
             });
             ui.separator();
             match self.tab {
-                Tab::Deals => self.deal_list(ui),
+                Tab::Deals => self.deal_list(ui, false),
+                Tab::Read => self.deal_list(ui, true),
                 Tab::Watchlist => self.watchlist_view(ui),
             }
         });
@@ -1112,7 +1190,9 @@ fn price_chart(ui: &mut egui::Ui, points: &[(i64, i64)], target: Option<i64>) {
 struct CardCtx<'a> {
     cfg: &'a Config,
     now: i64,
+    id: i64,
     found_at: i64,
+    read: bool,
     is_new: bool,
     on_watchlist: bool,
 }
@@ -1143,6 +1223,14 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                         ui.label(RichText::new(n).weak().small());
                     }
                     ui.horizontal(|ui| {
+                        let (label, hover) = if c.read {
+                            ("↺ Ungelesen", "Zurück in den Tab „Deals“ verschieben")
+                        } else {
+                            ("✓ Gelesen", "In den Tab „Gelesen“ verschieben")
+                        };
+                        if ui.button(label).on_hover_text(hover).clicked() {
+                            action = Some(Command::MarkRead(vec![c.id], !c.read));
+                        }
                         if d.demo {
                             if ui.button("Auf Amazon suchen").clicked() {
                                 let q = d.title.replace("[DEMO] ", "").replace(' ', "+");
