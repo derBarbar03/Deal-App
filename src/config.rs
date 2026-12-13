@@ -183,7 +183,7 @@ impl Default for Config {
 }
 
 /// Aktuelle Format-Version der Einstellungen.
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 /// mydealz-Gruppen-Feeds für PC/Elektronik sowie DealDoktor.
 pub fn default_feeds() -> Vec<FeedSource> {
@@ -205,10 +205,11 @@ pub fn default_feeds() -> Vec<FeedSource> {
             authors: Vec::new(),
         },
         // Deal-Bot auf reddit; Artikel werden auf amazon.de nachgeprüft.
+        // Aus: reddit sperrt Abrufe ohne offiziellen API-Zugang (Stand 12/2026).
         FeedSource {
             name: "r/dropperdeals (thedealsguybot)".into(),
             url: "https://www.reddit.com/r/dropperdeals/new/.rss".into(),
-            enabled: true,
+            enabled: false,
             categories: Vec::new(),
             authors: vec!["thedealsguybot".into()],
         },
@@ -296,6 +297,14 @@ impl Config {
         // Version 3: längeres Zeitfenster.
         if self.config_version < 3 && self.feed_max_age_hours <= 24 {
             self.feed_max_age_hours = 48;
+        }
+        // Version 5: reddit-Feed ausschalten (reddit sperrt Abrufe ohne API-Zugang).
+        if self.config_version < 5 {
+            for f in &mut self.feeds {
+                if f.url.contains("reddit.com/r/dropperdeals") {
+                    f.enabled = false;
+                }
+            }
         }
         // Jede neue Version: neu hinzugekommene Standard-Feeds ergänzen.
         for f in default_feeds() {
@@ -420,6 +429,10 @@ mod tests {
         assert_eq!(cfg.feed_max_age_hours, 48);
         assert_eq!(cfg.feeds[0].name, "eigener");
         assert!(cfg.feeds.iter().any(|f| f.url.ends_with("/rss/new")));
+        assert!(
+            cfg.feeds.iter().filter(|f| f.url.contains("reddit")).all(|f| !f.enabled),
+            "reddit-Feed ist nach der Migration aus"
+        );
 
         let mut no_key: Config = serde_json::from_str(r#"{"demo_mode":true}"#).unwrap();
         no_key.migrate();
