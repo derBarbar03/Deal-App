@@ -37,6 +37,10 @@ pub struct FeedClient {
     agent: ureq::Agent,
     /// reddit verlangt einen beschreibenden User-Agent.
     reddit: ureq::Agent,
+    /// Für reddit-Webseiten: Abruf wie ein normaler Browser.
+    browser: ureq::Agent,
+    /// Zuletzt erfolgreiche reddit-Variante (wird zuerst versucht).
+    reddit_preferred: std::cell::Cell<Option<usize>>,
     /// Ohne Weiterleitungen, um nur das Ziel eines Links zu lesen.
     no_redirect: ureq::Agent,
 }
@@ -58,6 +62,14 @@ impl Default for FeedClient {
             ))
             .build()
             .into();
+        let browser: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(25)))
+            .user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            )
+            .build()
+            .into();
         let no_redirect: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))
             .user_agent(ua)
@@ -69,6 +81,8 @@ impl Default for FeedClient {
         Self {
             agent,
             reddit,
+            browser,
+            reddit_preferred: std::cell::Cell::new(None),
             no_redirect,
         }
     }
@@ -84,24 +98,71 @@ impl FeedClient {
 
     /// reddit: nacheinander JSON-Schnittstelle, RSS und old.reddit.com versuchen.
     fn fetch_reddit(&self, url: &str) -> Result<Vec<FeedEntry>, String> {
+        let candidates = reddit_candidates(url);
+        let mut order: Vec<usize> = (0..candidates.len()).collect();
+        if let Some(i) = self.reddit_preferred.get() {
+            order.retain(|x| *x != i);
+            order.insert(0, i);
+        }
         let mut errors = Vec::new();
-        for candidate in reddit_candidates(url) {
+        for i in order {
+            let candidate = &candidates[i];
             let res = if candidate.contains(".json") {
-                self.get_bytes(&self.reddit, &candidate)
+                self.get_bytes(&self.reddit, candidate)
                     .and_then(|b| parse_reddit_json(&b))
+            } else if candidate.contains(".rss") {
+                self.fetch_with(&self.reddit, candidate)
             } else {
-                self.fetch_with(&self.reddit, &candidate)
+                self.get_page(candidate).and_then(|page| {
+                    let entries = parse_reddit_html(&page);
+                    if entries.is_empty() && is_reddit_challenge(&page) {
+                        Err("reddit verlangt eine Browser-Prüfung (JavaScript) – wird nicht umgangen".into())
+                    } else if entries.is_empty() {
+                        save_debug_file("reddit.html", &page);
+                        Err("Seite geladen, aber keine Beiträge erkannt (gespeichert unter debug/reddit.html)".into())
+                    } else {
+                        Ok(entries)
+                    }
+                })
             };
             match res {
-                Ok(entries) => return Ok(entries),
+                Ok(entries) => {
+                    self.reddit_preferred.set(Some(i));
+                    return Ok(entries);
+                }
                 Err(e) => errors.push(format!("{candidate}: {e}")),
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(800));
         }
         Err(format!(
             "alle Varianten fehlgeschlagen – {}",
             errors.join(" | ")
         ))
+    }
+
+    /// Webseite wie ein Browser abrufen.
+    fn get_page(&self, url: &str) -> Result<String, String> {
+        let mut resp = self
+            .browser
+            .get(url)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Accept-Language", "de-DE,de;q=0.9,en;q=0.8")
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(403) => {
+                    "Zugriff verweigert (403) – die Seite blockiert diesen Anschluss".to_string()
+                }
+                ureq::Error::StatusCode(c) => format!("HTTP {c}"),
+                other => other.to_string(),
+            })?;
+        resp.body_mut()
+            .with_config()
+            .limit(20 * 1024 * 1024)
+            .read_to_string()
+            .map_err(|e| e.to_string())
     }
 
     fn fetch_with(&self, agent: &ureq::Agent, url: &str) -> Result<Vec<FeedEntry>, String> {
@@ -172,11 +233,118 @@ pub fn reddit_candidates(url: &str) -> Vec<String> {
     } else {
         format!("{base}/.rss")
     };
+    let page = format!("{base}/");
     vec![
+        page.clone(),
+        page.replacen("://www.reddit.com", "://old.reddit.com", 1),
         format!("{base}.json?limit=50&raw_json=1"),
         rss.clone(),
         rss.replacen("://www.reddit.com", "://old.reddit.com", 1),
     ]
+}
+
+/// Datei zur Diagnose unter `<Datenordner>/debug` ablegen.
+fn save_debug_file(name: &str, content: &str) {
+    let dir = crate::config::Config::dir().join("debug");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join(name), content);
+    }
+}
+
+/// reddit-Bot-Prüfung: Seite, die per JavaScript eine "solution" berechnet.
+fn is_reddit_challenge(page: &str) -> bool {
+    page.len() < 50_000 && page.contains("\"solution\"") && !page.contains("shreddit-post")
+}
+
+fn reddit_time(s: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .or_else(|_| chrono::DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .ok()
+        .map(|d| d.timestamp())
+}
+
+/// Beiträge aus einer reddit-Webseite lesen: neue Oberfläche (`<shreddit-post>`)
+/// oder old.reddit.com (`div.thing`).
+pub fn parse_reddit_html(page: &str) -> Vec<FeedEntry> {
+    use scraper::{Html, Selector};
+    let doc = Html::parse_document(page);
+    let mut out = Vec::new();
+
+    let new_ui = Selector::parse("shreddit-post").expect("Selektor");
+    for el in doc.select(&new_ui) {
+        let a = |k: &str| el.value().attr(k).map(str::to_string);
+        let (Some(title), Some(permalink)) = (a("post-title"), a("permalink")) else {
+            continue;
+        };
+        let link = a("content-href").unwrap_or_default();
+        out.push(FeedEntry {
+            guid: a("id").unwrap_or_else(|| permalink.clone()),
+            title: clean_title(&title),
+            link: Some(absolute_reddit(&permalink)),
+            published: a("created-timestamp").as_deref().and_then(reddit_time),
+            merchant: None,
+            merchant_price: None,
+            image: None,
+            categories: a("subreddit-prefixed-name").into_iter().collect(),
+            authors: a("author")
+                .map(|x| normalize_author(&x))
+                .into_iter()
+                .collect(),
+            html: format!(r#"<a href="{link}">[link]</a>"#),
+        });
+    }
+
+    let old_ui = Selector::parse("div.thing[data-fullname]").expect("Selektor");
+    let title_sel = Selector::parse("a.title").expect("Selektor");
+    for el in doc.select(&old_ui) {
+        let a = |k: &str| el.value().attr(k).map(str::to_string);
+        let Some(title) = el
+            .select(&title_sel)
+            .next()
+            .map(|t| t.text().collect::<String>())
+        else {
+            continue;
+        };
+        let permalink = a("data-permalink").unwrap_or_default();
+        let link = a("data-url").unwrap_or_default();
+        let thumb = Selector::parse("a.thumbnail img").expect("Selektor");
+        out.push(FeedEntry {
+            guid: a("data-fullname").unwrap_or_default(),
+            title: clean_title(&title),
+            link: Some(absolute_reddit(&permalink)),
+            published: a("data-timestamp")
+                .and_then(|t| t.parse::<i64>().ok())
+                .map(|ms| ms / 1000),
+            merchant: None,
+            merchant_price: None,
+            image: el
+                .select(&thumb)
+                .next()
+                .and_then(|i| i.value().attr("src"))
+                .map(|s| {
+                    if s.starts_with("//") {
+                        format!("https:{s}")
+                    } else {
+                        s.to_string()
+                    }
+                }),
+            categories: a("data-subreddit").into_iter().collect(),
+            authors: a("data-author")
+                .map(|x| normalize_author(&x))
+                .into_iter()
+                .collect(),
+            html: format!(r#"<a href="{link}">[link]</a>"#),
+        });
+    }
+    out
+}
+
+fn absolute_reddit(permalink: &str) -> String {
+    if permalink.starts_with("http") {
+        permalink.to_string()
+    } else {
+        format!("https://www.reddit.com{permalink}")
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -818,6 +986,8 @@ mod tests {
         assert_eq!(
             reddit_candidates("https://www.reddit.com/r/dropperdeals/new/.rss"),
             vec![
+                "https://www.reddit.com/r/dropperdeals/new/",
+                "https://old.reddit.com/r/dropperdeals/new/",
                 "https://www.reddit.com/r/dropperdeals/new.json?limit=50&raw_json=1",
                 "https://www.reddit.com/r/dropperdeals/new/.rss",
                 "https://old.reddit.com/r/dropperdeals/new/.rss",
@@ -841,6 +1011,64 @@ mod tests {
         assert_eq!(entries[1].image, None);
         let d = to_deal(e, "r/dropperdeals", &Config::default(), 1797150000 + 3600).unwrap();
         assert!(d.needs_de_check);
+    }
+
+    #[test]
+    fn parses_reddit_web_pages() {
+        let new_ui = r#"<html><body><shreddit-feed>
+            <shreddit-post id="t3_abc123" author="thedealsguybot" post-title="Example 2TB NVMe SSD - $99.99 (38% off)"
+              permalink="/r/dropperdeals/comments/abc123/example/" content-href="https://www.amazon.com/dp/B0CXAMPLE1?tag=x"
+              created-timestamp="2026-12-13T09:30:00.000000+0000" subreddit-prefixed-name="r/dropperdeals" post-type="link">
+              <a slot="title">Example</a></shreddit-post>
+            <shreddit-post id="t3_x" author="someone" post-title="Other" permalink="/r/dropperdeals/comments/x/o/"
+              content-href="https://example.org" created-timestamp="2026-12-13T09:00:00.000000+0000"></shreddit-post>
+            </shreddit-feed></body></html>"#;
+        let e = parse_reddit_html(new_ui);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[0].guid, "t3_abc123");
+        assert_eq!(e[0].authors, vec!["thedealsguybot"]);
+        assert_eq!(e[0].published, Some(1_797_154_200));
+        assert_eq!(
+            e[0].link.as_deref(),
+            Some("https://www.reddit.com/r/dropperdeals/comments/abc123/example/")
+        );
+        assert_eq!(find_amazon_link(&e[0].html).unwrap().asin, "B0CXAMPLE1");
+        let d = to_deal(
+            &e[0],
+            "r/dropperdeals",
+            &Config::default(),
+            1_797_154_200 + 600,
+        )
+        .unwrap();
+        assert!(d.needs_de_check);
+        assert_eq!(d.asin, "B0CXAMPLE1");
+
+        let old_ui = r##"<html><body><div id="siteTable">
+            <div class="thing link" data-fullname="t3_abc123" data-author="thedealsguybot" data-subreddit="dropperdeals"
+              data-url="https://amzn.to/3abcDEF" data-permalink="/r/dropperdeals/comments/abc123/example/" data-timestamp="1797154200000">
+              <a class="thumbnail" href="#"><img src="//b.thumbs.redditmedia.com/x.jpg"></a>
+              <p class="title"><a class="title" href="https://amzn.to/3abcDEF">Example monitor $199</a></p></div>
+            </div></body></html>"##;
+        let e = parse_reddit_html(old_ui);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].title, "Example monitor $199");
+        assert_eq!(e[0].published, Some(1_797_154_200));
+        assert_eq!(
+            e[0].image.as_deref(),
+            Some("https://b.thumbs.redditmedia.com/x.jpg")
+        );
+        let d = to_deal(
+            &e[0],
+            "r/dropperdeals",
+            &Config::default(),
+            1_797_154_200 + 600,
+        )
+        .unwrap();
+        assert_eq!(d.pending_link.as_deref(), Some("https://amzn.to/3abcDEF"));
+        assert!(parse_reddit_html("<html>blocked</html>").is_empty());
+        let challenge = r#"<form><input name="solution"></form><script>e.elements.namedItem("solution").value=n</script>"#;
+        assert!(is_reddit_challenge(challenge));
+        assert!(!is_reddit_challenge(new_ui));
     }
 
     #[test]
