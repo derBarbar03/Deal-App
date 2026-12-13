@@ -1,0 +1,198 @@
+//! Persistente Einstellungen (JSON unter %APPDATA%\DealApp\config.json).
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Keepa-Preistypen (Keepa "CsvType"-Indizes), die für Deals relevant sind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PriceType {
+    /// Verkauf und Versand durch Amazon.
+    Amazon,
+    /// Günstigstes Neu-Angebot (inkl. Marktplatz-Händler).
+    New,
+    /// Amazon Warehouse (gebraucht/B-Ware).
+    Warehouse,
+    /// Buy-Box-Preis inkl. Versand.
+    BuyBox,
+}
+
+impl PriceType {
+    pub const ALL: [PriceType; 4] = [
+        PriceType::Amazon,
+        PriceType::New,
+        PriceType::Warehouse,
+        PriceType::BuyBox,
+    ];
+
+    /// Index im Keepa-Preis-Array (siehe Keepa `Product.CsvType`).
+    pub fn keepa_index(self) -> usize {
+        match self {
+            PriceType::Amazon => 0,
+            PriceType::New => 1,
+            PriceType::Warehouse => 9,
+            PriceType::BuyBox => 18,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PriceType::Amazon => "Amazon",
+            PriceType::New => "Neu (Marktplatz)",
+            PriceType::Warehouse => "Warehouse",
+            PriceType::BuyBox => "Buy Box",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            PriceType::Amazon => "Verkauf und Versand durch Amazon",
+            PriceType::New => "Günstigstes Neu-Angebot, auch Drittanbieter",
+            PriceType::Warehouse => "Amazon Warehouse (gebraucht / B-Ware)",
+            PriceType::BuyBox => "Preis im Warenkorb-Feld inkl. Versand",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Category {
+    pub id: u64,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Keepa API-Key (https://keepa.com/#!api).
+    pub keepa_api_key: String,
+    /// Demo-Modus: erzeugt Beispiel-Deals ohne API-Zugriff.
+    pub demo_mode: bool,
+    /// Abfrageintervall in Sekunden.
+    pub poll_interval_secs: u64,
+    /// Überwachte Preistypen.
+    pub price_types: Vec<PriceType>,
+    /// Mindest-Rabatt gegenüber dem 90-Tage-Durchschnitt in Prozent.
+    pub min_discount_pct: u32,
+    /// Preisgrenzen in Euro.
+    pub min_price_eur: f64,
+    pub max_price_eur: f64,
+    /// Mindestbewertung in Sternen (0 = aus).
+    pub min_rating_stars: f32,
+    /// Nur melden, wenn aktueller Preis = niedrigster Preis der letzten 90 Tage.
+    pub only_lowest_90: bool,
+    /// Kategorien (Amazon-Browse-Node-IDs für amazon.de).
+    pub categories: Vec<Category>,
+    /// Mindestens eines dieser Wörter muss im Titel vorkommen (leer = alle).
+    pub include_keywords: String,
+    /// Keines dieser Wörter darf im Titel vorkommen.
+    pub exclude_keywords: String,
+    /// Kandidaten vor der Benachrichtigung live bei Keepa nachprüfen
+    /// (frischer Preis direkt von Amazon, kostet zusätzliche Tokens).
+    pub live_verify: bool,
+    /// Windows-Benachrichtigungen anzeigen.
+    pub notifications: bool,
+    /// Gleichen Artikel erst wieder melden, wenn er um so viele Prozent
+    /// günstiger ist als bei der letzten Meldung (innerhalb von 24 h).
+    pub renotify_drop_pct: u32,
+    /// Optionaler Amazon-Partner-Tag für Links (z. B. "meintag-21").
+    pub partner_tag: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            keepa_api_key: String::new(),
+            demo_mode: true,
+            poll_interval_secs: 180,
+            price_types: vec![PriceType::Amazon],
+            min_discount_pct: 20,
+            min_price_eur: 20.0,
+            max_price_eur: 3000.0,
+            min_rating_stars: 0.0,
+            only_lowest_90: false,
+            categories: default_categories(),
+            include_keywords: String::new(),
+            exclude_keywords: "hülle, case für, schutzfolie, kabel, adapter".into(),
+            live_verify: true,
+            notifications: true,
+            renotify_drop_pct: 3,
+            partner_tag: String::new(),
+        }
+    }
+}
+
+/// Hauptkategorien von amazon.de. Hauptkategorien schließen bei Keepa
+/// alle Unterkategorien ein; Unterkategorien nur direkt gelistete Produkte.
+pub fn default_categories() -> Vec<Category> {
+    vec![
+        Category {
+            id: 340843031,
+            name: "Computer & Zubehör".into(),
+            enabled: true,
+        },
+        Category {
+            id: 562066,
+            name: "Elektronik & Foto".into(),
+            enabled: true,
+        },
+    ]
+}
+
+impl Config {
+    pub fn dir() -> PathBuf {
+        directories::ProjectDirs::from("", "", "DealApp")
+            .map(|d| d.data_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn path() -> PathBuf {
+        Self::dir().join("config.json")
+    }
+
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(Self::dir())?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(Self::path(), json)
+    }
+
+    pub fn enabled_category_ids(&self) -> Vec<u64> {
+        self.categories
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.id)
+            .collect()
+    }
+
+    pub fn include_words(&self) -> Vec<String> {
+        split_words(&self.include_keywords)
+    }
+
+    pub fn exclude_words(&self) -> Vec<String> {
+        split_words(&self.exclude_keywords)
+    }
+
+    pub fn product_url(&self, asin: &str) -> String {
+        if self.partner_tag.trim().is_empty() {
+            format!("https://www.amazon.de/dp/{asin}")
+        } else {
+            format!(
+                "https://www.amazon.de/dp/{asin}?tag={}",
+                self.partner_tag.trim()
+            )
+        }
+    }
+}
+
+fn split_words(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
