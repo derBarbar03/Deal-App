@@ -51,7 +51,7 @@ Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist ni
 
 ## Bedienung
 
-Die Oberfläche hat das Design Minimal Dark: links die Seitenleiste mit den Seiten, darunter Zähler und der Stand der Quellen, oben "Jetzt prüfen" und die Suche. Die App läuft allein und als Tab in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung): `deal-app.exe` in deren Ordner `apps` legen.
+Die Oberfläche hat das Design Minimal Dark: links die Seitenleiste mit den Seiten, darunter Zähler und der Stand der Quellen, oben "Jetzt prüfen" und die Suche. Die App läuft allein und als Tab in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung). Dort auf der Startseite "Von GitHub hinzufügen" mit `derBarbar03/Deal-App` wählen: Die Umgebung lädt die App und holt bei jedem Start das neueste Release. Jeder Push auf den Standard-Branch legt ein Release `build-<Nummer>` mit `deal-app.exe` an.
 
 - **Deals**: alle ungelesenen Deals. "Gelesen" an einem Deal oder "Alle angezeigten als gelesen" verschiebt sie nach **Gelesen**, dort lassen sie sich wieder als ungelesen markieren. Neue Deals seit dem Start haben eine blaue Kante
 - **Kategorien:** Jeder Deal wird anhand des Titels einer Kategorie zugeordnet (PC-Bauteile mit Grafikkarten, CPUs, Mainboards, RAM, SSDs, HDDs, Netzteilen, Gehäusen und Kühlung; Komplett-PCs; Notebooks & Tablets; Monitore; Zubehör & Peripherie; Netzwerk & NAS; Sonstiges). Die Liste lässt sich nach Haupt- oder Unterkategorie filtern und nach „Neueste“, „Höchster Rabatt“, „Titel A–Z“ oder „Titel Z–A“ sortieren

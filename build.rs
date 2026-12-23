@@ -11,6 +11,8 @@ fn main() {
         }
         res.set("ProductName", APP_NAME);
         res.set("FileDescription", env!("CARGO_PKG_DESCRIPTION"));
+        // Quelle für Updates in der App-Umgebung
+        res.set("Repository", env!("CARGO_PKG_REPOSITORY"));
         if !cfg!(windows) {
             res.set_windres_path("x86_64-w64-mingw32-windres");
             res.set_ar_path("x86_64-w64-mingw32-ar");

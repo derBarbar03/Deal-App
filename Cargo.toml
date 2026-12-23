@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 # Steht auf der Kachel in der App-Umgebung
 description = "Amazon-Deals und Preisalarme für PC und Elektronik"
+# Quelle der Updates in der App-Umgebung
+repository = "https://github.com/derBarbar03/Deal-App"
 
 [dependencies]
 atom_syndication = { version = "0.12.10", default-features = false }
