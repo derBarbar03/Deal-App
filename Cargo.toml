@@ -2,6 +2,8 @@
 name = "deal-app"
 version = "0.1.0"
 edition = "2024"
+# Steht auf der Kachel in der App-Umgebung
+description = "Amazon-Deals und Preisalarme für PC und Elektronik"
 
 [dependencies]
 atom_syndication = { version = "0.12.10", default-features = false }
@@ -30,6 +32,9 @@ default = ["gui"]
 gui = ["dep:eframe", "dep:egui_extras", "dep:image", "dep:notify-rust", "dep:open"]
 # Linux-Serverbetrieb ohne Oberfläche, Meldungen per E-Mail.
 server = ["dep:lettre"]
+
+[build-dependencies]
+winresource = "0.1"
 
 [lib]
 name = "deal_app"

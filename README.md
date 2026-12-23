@@ -51,13 +51,15 @@ Ob Amazon die Abrufe von einem normalen Heimanschluss dauerhaft zulässt, ist ni
 
 ## Bedienung
 
-- **Deals**: alle ungelesenen Deals. „✓ Gelesen“ (einzeln oder „Alle angezeigten als gelesen“) verschiebt sie in den Tab **Gelesen**, dort lassen sie sich wieder als ungelesen markieren
+Die Oberfläche hat das Design Minimal Dark: links die Seitenleiste mit den Seiten, darunter Zähler und der Stand der Quellen, oben "Jetzt prüfen" und die Suche. Die App läuft allein und als Tab in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung): `deal-app.exe` in deren Ordner `apps` legen.
+
+- **Deals**: alle ungelesenen Deals. "Gelesen" an einem Deal oder "Alle angezeigten als gelesen" verschiebt sie nach **Gelesen**, dort lassen sie sich wieder als ungelesen markieren. Neue Deals seit dem Start haben eine blaue Kante
 - **Kategorien:** Jeder Deal wird anhand des Titels einer Kategorie zugeordnet (PC-Bauteile mit Grafikkarten, CPUs, Mainboards, RAM, SSDs, HDDs, Netzteilen, Gehäusen und Kühlung; Komplett-PCs; Notebooks & Tablets; Monitore; Zubehör & Peripherie; Netzwerk & NAS; Sonstiges). Die Liste lässt sich nach Haupt- oder Unterkategorie filtern und nach „Neueste“, „Höchster Rabatt“, „Titel A–Z“ oder „Titel Z–A“ sortieren
 - Deals von ausgeschlossenen Händlern/Plattformen (Standard: Google Play, App Store) werden nicht gemeldet und ausgeblendet
-- Jeder Deal zeigt Preis, Rabatt, Vergleichspreis, Quelle und Badges (Tiefstpreis, Wunschpreis, auf Amazon geprüft …). Buttons: gelesen, Beitrag öffnen, bei Amazon öffnen, Keepa-Preisverlauf, Geizhals, idealo, auf die Merkliste setzen
+- Jeder Deal zeigt Preis, Rabatt, Vergleichspreis, Quelle und Etiketten wie Tiefstpreis, Wunschpreis oder auf Amazon geprüft. Hauptaktion ist "Deal öffnen" bzw. "Bei Amazon öffnen", dazu Gelesen, Keepa-Verlauf, Geizhals, idealo und Auf Merkliste
 - **Merkliste**: Amazon-Link oder ASIN einfügen, optional Wunschpreis. Zeigt aktuellen Preis, eigenen Ø, Tief-/Höchstwert und ein Verlaufsdiagramm
-- **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Amazon-Abfrage, Keepa (optional), Benachrichtigungen
-- **Protokoll**: was bei jeder Abfrage gefunden bzw. warum etwas verworfen wurde
+- **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Preisalarm-Mails, Amazon-Abfrage, Keepa (optional), Benachrichtigungen, Verlauf löschen
+- **Protokoll**: was bei jeder Abfrage gefunden bzw. warum etwas verworfen wurde. Neue Fehler zählt die Seitenleiste rot
 
 Daten (Einstellungen + `deals.db`) liegen unter `%APPDATA%\DealApp\data`.
 
@@ -165,7 +167,8 @@ cargo test live_feeds -- --ignored --nocapture
 | `src/mailer.rs` | E-Mail-Versand per SMTP |
 | `src/mailalerts.rs` | Preisalarm-Mails per IMAP einlesen |
 | `deploy/` | systemd-Unit, Installationsskript, `dealctl` |
-| `src/app.rs` | Oberfläche (egui): Deals, Merkliste, Einstellungen, Protokoll |
+| `src/app.rs` | Oberfläche (egui, Minimal Dark): Deals, Gelesen, Merkliste, Einstellungen, Protokoll |
+| `src/umgebung.rs` | SDK der App-Umgebung mit dem Design, unveränderte Kopie, nicht bearbeiten |
 | `src/worker.rs` | Hintergrund-Thread mit eigenem Zeitplan je Quelle, Nachprüfung, Duplikat-Schutz, Benachrichtigung |
 | `src/feeds.rs` | RSS-Feeds lesen, Händler/Preis/Keepa-Werte auswerten, ASIN über mydealz-Weiterleitung ermitteln |
 | `src/amazon.rs` | amazon.de-Produktseite auslesen (Preis, Verfügbarkeit, Verkäufer), Bot-Prüfung erkennen |

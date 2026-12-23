@@ -2,6 +2,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+// Unveränderte Kopie aus dem Plugin rust-app-umgebung: Start als Tab in der App-Umgebung und Design Minimal Dark
+mod umgebung;
 
 // Gemeinsame Module aus der Bibliothek; `crate::config` usw. verweisen darauf.
 use deal_app::{config, deals, keepa, store, worker};
@@ -16,7 +18,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    // Statt eframe::run_native: allein gleich, in der App-Umgebung als Tab
+    umgebung::run_native(
         "Deal-App",
         options,
         Box::new(|cc| {
