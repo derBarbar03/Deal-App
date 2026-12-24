@@ -61,7 +61,7 @@ Die Oberfläche hat das Design Minimal Dark: links die Seitenleiste mit den Seit
 - **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Preisalarm-Mails, Amazon-Abfrage, Keepa (optional), Benachrichtigungen, Verlauf löschen
 - **Protokoll**: was bei jeder Abfrage gefunden bzw. warum etwas verworfen wurde. Neue Fehler zählt die Seitenleiste rot
 
-Daten (Einstellungen + `deals.db`) liegen unter `%APPDATA%\DealApp\data`.
+Daten (Einstellungen + `deals.db`) liegen unter `%APPDATA%\DealApp\data`. Einmal am Tag löscht die App Deals, die älter als 180 Tage sind, und Preisverlauf der Merkliste, der älter als ein Jahr ist, damit die Datenbank nicht ohne Grenze wächst.
 
 ## Linux-Server (`deal-server`)
 

@@ -153,6 +153,7 @@ struct Worker {
     feeds_next: Instant,
     amazon_next: Instant,
     mail_next: Instant,
+    aufraeumen_next: Instant,
     amazon_last_request: Option<Instant>,
     amazon_backoff: Duration,
     amazon_paused_until: Option<(Instant, i64)>,
@@ -201,6 +202,7 @@ impl Worker {
             feeds_next: now + Duration::from_secs(1),
             amazon_next: now + Duration::from_secs(5),
             mail_next: now + Duration::from_secs(3),
+            aufraeumen_next: now + Duration::from_secs(60),
             amazon_last_request: None,
             amazon_backoff: Duration::ZERO,
             amazon_paused_until: None,
@@ -357,6 +359,15 @@ impl Worker {
 
     fn run_due(&mut self) {
         let now = Instant::now();
+        // Einmal täglich alte Deals und alten Preisverlauf löschen, die Datenbank wächst sonst ohne Grenze
+        if now >= self.aufraeumen_next {
+            self.aufraeumen_next = now + Duration::from_secs(86_400);
+            match self.store.aufraeumen(unix_now()) {
+                Ok(0) => {}
+                Ok(n) => self.out.log(Level::Info, format!("Aufgeräumt · {n} alte Einträge gelöscht")),
+                Err(e) => self.out.log(Level::Warn, format!("Aufräumen fehlgeschlagen: {e}")),
+            }
+        }
         if self.cfg.feeds_enabled && now >= self.feeds_next {
             self.out.send(Event::Busy(true));
             self.poll_feeds();

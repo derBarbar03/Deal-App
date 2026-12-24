@@ -171,6 +171,18 @@ impl Store {
             .map(Option::flatten)
     }
 
+    /// Alte Einträge löschen: Deals und Meldungen nach 180 Tagen, Preisverlauf der Merkliste nach einem Jahr.
+    /// Die Liste zeigt höchstens die neuesten 500, die Doppelt-Prüfung schaut nur Stunden bis Tage zurück.
+    /// Gibt die Zahl der gelöschten Zeilen zurück.
+    pub fn aufraeumen(&self, now: i64) -> rusqlite::Result<usize> {
+        const TAG: i64 = 86_400;
+        let deals_vor = now - 180 * TAG;
+        let mut n = self.conn.execute("DELETE FROM deals WHERE found_at < ?1", params![deals_vor])?;
+        n += self.conn.execute("DELETE FROM deal_asins WHERE found_at < ?1", params![deals_vor])?;
+        n += self.conn.execute("DELETE FROM price_history WHERE ts < ?1", params![now - 365 * TAG])?;
+        Ok(n)
+    }
+
     /// Wurde dieser Schlüssel jemals gemeldet? (für Feed-Beiträge)
     pub fn key_known(&self, key: &str) -> rusqlite::Result<bool> {
         self.conn
@@ -395,6 +407,17 @@ fn group_of(deal: &FoundDeal) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aufraeumen_loescht_nur_altes() {
+        let s = Store::in_memory().unwrap();
+        let now = 400 * 86_400;
+        s.insert(&sample(1), now - 200 * 86_400).unwrap();
+        s.insert(&sample(2), now - 10 * 86_400).unwrap();
+        let n = s.aufraeumen(now).unwrap();
+        assert!(n >= 1, "alter Deal gelöscht");
+        assert_eq!(s.recent(10).unwrap().len(), 1, "neuer Deal bleibt");
+    }
+
     use super::*;
 
     fn sample(price: i64) -> FoundDeal {
