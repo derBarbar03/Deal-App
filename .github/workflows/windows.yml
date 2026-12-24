@@ -5,6 +5,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Neuer Push auf einen Arbeitszweig bricht den alten Lauf ab, spart Minuten.
+# Auf dem Standard-Branch läuft jeder Lauf zu Ende, er legt das Release an.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+
 jobs:
   build:
     runs-on: windows-latest
