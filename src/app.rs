@@ -110,6 +110,8 @@ pub struct DealApp {
     fenstertitel: String,
     /// Gemessene Höhe jeder Deal-Karte. Karten außer Sicht werden nicht gezeichnet, nur ihre Höhe reserviert.
     kartenhoehen: HashMap<i64, f32>,
+    /// Ergebnis des CSV-Exports der Merkliste
+    export_msg: Option<(Instant, String, bool)>,
 }
 
 impl DealApp {
@@ -153,6 +155,7 @@ impl DealApp {
             save_msg: None,
             fenstertitel: String::new(),
             kartenhoehen: HashMap::new(),
+            export_msg: None,
         }
     }
 
@@ -553,6 +556,19 @@ impl DealApp {
             .small()
             .color(TEXT_MUTED),
         );
+        if !self.watchlist.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Preisverlauf als CSV").on_hover_text("Alle Messungen der Merkliste, gespeichert unter Downloads").clicked() {
+                    self.csv_exportieren();
+                }
+                if let Some((t, m, ok)) = &self.export_msg
+                    && t.elapsed() < Duration::from_secs(6)
+                {
+                    ui.label(RichText::new(m).small().color(if *ok { GREEN } else { YELLOW }));
+                }
+            });
+        }
         ui.add_space(10.0);
 
         if self.watchlist.is_empty() {
@@ -640,6 +656,26 @@ impl DealApp {
         for a in actions {
             self.send(a);
         }
+    }
+
+    /// Preisverlauf der Merkliste als CSV unter Downloads, danach den Ordner öffnen
+    fn csv_exportieren(&mut self) {
+        let Some(store) = &self.store else {
+            self.export_msg = Some((Instant::now(), "Datenbank nicht geöffnet".into(), false));
+            return;
+        };
+        let now = chrono::Utc::now().timestamp();
+        let csv = deal_app::export::merkliste_csv(&self.watchlist, |asin| store.history(asin, now).unwrap_or_default());
+        let dir = directories::UserDirs::new().and_then(|u| u.download_dir().map(std::path::Path::to_path_buf)).unwrap_or_else(Config::dir);
+        let pfad = dir.join(format!("merkliste-{}.csv", chrono::Local::now().format("%Y-%m-%d")));
+        // Mit BOM, damit Excel UTF-8 erkennt und € und Umlaute richtig zeigt
+        self.export_msg = Some(match std::fs::write(&pfad, format!("\u{feff}{csv}")) {
+            Ok(()) => {
+                let _ = open::that(&dir);
+                (Instant::now(), format!("Gespeichert · {}", pfad.display()), true)
+            }
+            Err(e) => (Instant::now(), format!("Nicht gespeichert · {e}"), false),
+        });
     }
 
     // -----------------------------------------------------------------------

@@ -187,6 +187,4 @@ cargo test live_feeds -- --ignored --nocapture
 
 Im Hintergrund läuft die App am besten in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung): Mit Infobereich und Start mit Windows arbeitet sie unsichtbar weiter.
 
-## Ideen für die nächsten Schritte
-
-- Preisverlauf der Merkliste als CSV exportieren
+**CSV**: "Preisverlauf als CSV" auf der Merkliste speichert alle eigenen Messungen unter Downloads, mit Semikolon und Dezimalkomma für Excel.
