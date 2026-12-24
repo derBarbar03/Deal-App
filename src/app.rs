@@ -1060,6 +1060,9 @@ impl DealApp {
                 ui.label("Windows");
                 ui.checkbox(&mut d.notifications, "Benachrichtigungen anzeigen");
                 ui.end_row();
+                ui.label("Gelesen");
+                ui.checkbox(&mut d.gelesen_beim_oeffnen, "Deal beim Öffnen im Browser als gelesen markieren");
+                ui.end_row();
                 ui.label("Erneut melden");
                 ui.add(egui::Slider::new(&mut d.renotify_drop_pct, 0..=30).prefix("ab weiteren ").suffix(" %"));
                 ui.end_row();
@@ -1415,6 +1418,7 @@ struct CardCtx<'a> {
 /// Zeichnet eine Deal-Karte; gibt ggf. einen Befehl an den Worker zurück.
 fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
     let mut action = None;
+    let mut geoeffnet = false;
     let kante = c.is_new.then_some(BLUE);
     karte(ui, egui::Id::unique(("deal", c.id)), c.accent, kante, |ui, hover| {
         ui.horizontal(|ui| {
@@ -1441,17 +1445,20 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                         Haupt::Suche => {
                             if haupt_knopf(ui, "Auf Amazon suchen", c.accent).clicked() {
                                 let q = d.title.replace("[DEMO] ", "").replace(' ', "+");
-                                let _ = open::that(format!("https://www.amazon.de/s?k={q}"));
+                                geoeffnet = true;
+                            let _ = open::that(format!("https://www.amazon.de/s?k={q}"));
                             }
                         }
                         Haupt::Link(label, url) => {
                             if haupt_knopf(ui, label, c.accent).clicked() {
-                                let _ = open::that(url);
+                                geoeffnet = true;
+                            let _ = open::that(url);
                             }
                         }
                         Haupt::Amazon => {
                             if haupt_knopf(ui, "Bei Amazon öffnen", c.accent).clicked() {
-                                let _ = open::that(c.cfg.product_url(&d.asin));
+                                geoeffnet = true;
+                            let _ = open::that(c.cfg.product_url(&d.asin));
                             }
                         }
                         Haupt::Keine => {}
@@ -1464,6 +1471,7 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                     }
                     if !d.demo && !d.asin.is_empty() {
                         if !matches!(haupt, Haupt::Amazon) && ui.button("Bei Amazon öffnen").clicked() {
+                            geoeffnet = true;
                             let _ = open::that(c.cfg.product_url(&d.asin));
                         }
                         if let Some(k) = d.keepa_url()
@@ -1492,6 +1500,10 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
             });
         });
     });
+    // Geöffnet heißt gesehen: auf Wunsch gleich nach Gelesen
+    if geoeffnet && c.cfg.gelesen_beim_oeffnen && !c.read && action.is_none() {
+        action = Some(Command::MarkRead(vec![c.id], true));
+    }
     action
 }
 

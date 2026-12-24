@@ -260,6 +260,8 @@ pub struct Config {
     pub discord_webhook: String,
     /// Feed-Deals mit ASIN automatisch auf die Merkliste setzen, um weitere Preisstürze zu sehen
     pub feed_auf_merkliste: bool,
+    /// Einen Deal als gelesen markieren, sobald er im Browser geöffnet wird
+    pub gelesen_beim_oeffnen: bool,
 
     // --- Quelle: RSS-Feeds (kostenlos) ----------------------------------
     pub feeds_enabled: bool,
@@ -343,6 +345,7 @@ impl Default for Config {
             discord_enabled: false,
             discord_webhook: String::new(),
             feed_auf_merkliste: false,
+            gelesen_beim_oeffnen: false,
 
             feeds_enabled: true,
             feeds: default_feeds(),
