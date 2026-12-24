@@ -1463,7 +1463,20 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 let titel_farbe = if hover { c.accent } else { TEXT };
-                ui.add(egui::Label::new(RichText::new(&d.title).size(15.0).color(titel_farbe)).wrap());
+                // Rechtsklick auf den Titel: Link oder Titel kopieren. Feste ID, damit das Menü beim Verschieben offen bleibt
+                let titel = ui.push_id(("titel", c.id), |ui| ui.add(egui::Label::new(RichText::new(&d.title).size(15.0).color(titel_farbe)).wrap().sense(Sense::click()))).inner;
+                titel.context_menu(|ui| {
+                    if let Some(link) = deal_app::kanaele::link(c.cfg, d)
+                        && ui.button("Link kopieren").clicked()
+                    {
+                        ui.ctx().copy_text(link);
+                        ui.close();
+                    }
+                    if ui.button("Titel kopieren").clicked() {
+                        ui.ctx().copy_text(d.title.clone());
+                        ui.close();
+                    }
+                });
                 ui.add_space(2.0);
                 price_row(ui, d);
                 ui.add_space(2.0);

@@ -55,7 +55,7 @@ Die Oberfläche hat das Design Minimal Dark: links die Seitenleiste mit den Seit
 
 - **Deals**: alle ungelesenen Deals. "Gelesen" an einem Deal oder "Alle angezeigten als gelesen" verschiebt sie nach **Gelesen**, dort lassen sie sich wieder als ungelesen markieren. Neue Deals seit dem Start haben eine blaue Kante
 - **Kategorien:** Jeder Deal wird anhand des Titels einer Kategorie zugeordnet (PC-Bauteile mit Grafikkarten, CPUs, Mainboards, RAM, SSDs, HDDs, Netzteilen, Gehäusen und Kühlung; Komplett-PCs; Notebooks & Tablets; Monitore; Zubehör & Peripherie; Netzwerk & NAS; Sonstiges). Die Liste lässt sich nach Haupt- oder Unterkategorie filtern und nach „Neueste“, „Höchster Rabatt“, „Titel A–Z“ oder „Titel Z–A“ sortieren
-- Deals von ausgeschlossenen Händlern/Plattformen (Standard: Google Play, App Store) werden nicht gemeldet und ausgeblendet. Rechtsklick auf den Händler einer Karte, "ausschließen" setzt ihn direkt auf die Liste
+- Deals von ausgeschlossenen Händlern/Plattformen (Standard: Google Play, App Store) werden nicht gemeldet und ausgeblendet. Rechtsklick auf den Händler einer Karte, "ausschließen" setzt ihn direkt auf die Liste. Rechtsklick auf den Titel kopiert Link oder Titel
 - Jeder Deal zeigt Preis, Rabatt, Vergleichspreis, Quelle und Etiketten wie Tiefstpreis, Wunschpreis oder auf Amazon geprüft. Hauptaktion ist "Deal öffnen" bzw. "Bei Amazon öffnen", dazu Gelesen, Keepa-Verlauf, Geizhals, idealo und Auf Merkliste
 - **Merkliste**: Amazon-Link oder ASIN einfügen, optional Wunschpreis. Zeigt aktuellen Preis, eigenen Ø, Tief-/Höchstwert und ein Verlaufsdiagramm
 - **Einstellungen**: Deal-Kriterien, Feeds (an/aus, eigene hinzufügen), Preisalarm-Mails, Amazon-Abfrage, Keepa (optional), Benachrichtigungen, Verlauf löschen
