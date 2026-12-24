@@ -187,4 +187,6 @@ cargo test live_feeds -- --ignored --nocapture
 
 Im Hintergrund läuft die App am besten in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung): Mit Infobereich und Start mit Windows arbeitet sie unsichtbar weiter.
 
+**Ruhezeit**: Unter Benachrichtigungen, etwa von 22 bis 7 Uhr. In dieser Zeit gibt es keine Windows-Meldungen, Telegram- oder Discord-Nachrichten, neue Deals landen nur in der Liste. Gilt auch für den Linux-Server.
+
 **CSV**: "Preisverlauf als CSV" auf der Merkliste speichert alle eigenen Messungen unter Downloads, mit Semikolon und Dezimalkomma für Excel.

@@ -1060,6 +1060,16 @@ impl DealApp {
                 ui.label("Windows");
                 ui.checkbox(&mut d.notifications, "Benachrichtigungen anzeigen");
                 ui.end_row();
+                ui.label("Ruhezeit");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.ruhe_an, "von");
+                    ui.add_enabled(d.ruhe_an, egui::DragValue::new(&mut d.ruhe_von).range(0..=23).suffix(" Uhr"));
+                    ui.label("bis");
+                    ui.add_enabled(d.ruhe_an, egui::DragValue::new(&mut d.ruhe_bis).range(0..=23).suffix(" Uhr"));
+                })
+                .response
+                .on_hover_text("Keine Windows-Meldungen, Telegram- oder Discord-Nachrichten. Neue Deals landen trotzdem in der Liste");
+                ui.end_row();
                 ui.label("Gelesen");
                 ui.checkbox(&mut d.gelesen_beim_oeffnen, "Deal beim Öffnen im Browser als gelesen markieren");
                 ui.end_row();

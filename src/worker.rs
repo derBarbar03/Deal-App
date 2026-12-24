@@ -422,8 +422,12 @@ impl Worker {
                     .log(Level::Error, format!("Speichern fehlgeschlagen: {e}")),
             }
         }
+        let ruhe = self.cfg.ruhezeit(chrono::Timelike::hour(&chrono::Local::now()));
+        if ruhe && !deals.is_empty() {
+            self.out.log(Level::Info, format!("Ruhezeit · {} neue Deals nur in der Liste, ohne Meldung", deals.len()));
+        }
         #[cfg(feature = "gui")]
-        if self.cfg.notifications {
+        if self.cfg.notifications && !ruhe {
             for d in deals.iter().take(MAX_SINGLE_TOASTS) {
                 notifier::notify_deal(d, crate::kanaele::link(&self.cfg, d));
             }
@@ -431,7 +435,9 @@ impl Worker {
                 notifier::notify_summary(deals.len());
             }
         }
-        self.kanaele_melden(&deals);
+        if !ruhe {
+            self.kanaele_melden(&deals);
+        }
         self.feed_deals_merken(&deals, now);
         self.out.send(Event::NewDeals(stored));
     }

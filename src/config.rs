@@ -262,6 +262,12 @@ pub struct Config {
     pub feed_auf_merkliste: bool,
     /// Einen Deal als gelesen markieren, sobald er im Browser geöffnet wird
     pub gelesen_beim_oeffnen: bool,
+    /// Ruhezeit: keine Windows-Meldungen, Telegram- oder Discord-Nachrichten, Deals landen nur in der Liste
+    pub ruhe_an: bool,
+    /// Beginn der Ruhezeit, volle Stunde 0 bis 23
+    pub ruhe_von: u32,
+    /// Ende der Ruhezeit, volle Stunde 0 bis 23
+    pub ruhe_bis: u32,
 
     // --- Quelle: RSS-Feeds (kostenlos) ----------------------------------
     pub feeds_enabled: bool,
@@ -346,6 +352,9 @@ impl Default for Config {
             discord_webhook: String::new(),
             feed_auf_merkliste: false,
             gelesen_beim_oeffnen: false,
+            ruhe_an: false,
+            ruhe_von: 22,
+            ruhe_bis: 7,
 
             feeds_enabled: true,
             feeds: default_feeds(),
@@ -653,10 +662,24 @@ impl Config {
         })
     }
 
+    /// Liegt die Stunde (0 bis 23, Ortszeit) in der eingeschalteten Ruhezeit?
+    pub fn ruhezeit(&self, stunde: u32) -> bool {
+        self.ruhe_an && stunde_in(stunde, self.ruhe_von, self.ruhe_bis)
+    }
+
     /// Liegt der Preis (Cent) im eingestellten Bereich?
     pub fn price_in_range(&self, cents: i64) -> bool {
         let eur = cents as f64 / 100.0;
         eur >= self.min_price_eur && (self.max_price_eur <= 0.0 || eur <= self.max_price_eur)
+    }
+}
+
+/// Stunde im Bereich von `von` (einschließlich) bis `bis` (ausschließlich), auch über Mitternacht
+fn stunde_in(stunde: u32, von: u32, bis: u32) -> bool {
+    match von.cmp(&bis) {
+        std::cmp::Ordering::Equal => false,
+        std::cmp::Ordering::Less => (von..bis).contains(&stunde),
+        std::cmp::Ordering::Greater => stunde >= von || stunde < bis,
     }
 }
 
@@ -669,6 +692,20 @@ fn split_words(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ruhezeit_ueber_mitternacht() {
+        let mut c = Config::default();
+        assert!(!c.ruhezeit(23), "aus: nie Ruhe");
+        c.ruhe_an = true;
+        assert!(c.ruhezeit(22) && c.ruhezeit(23) && c.ruhezeit(0) && c.ruhezeit(6));
+        assert!(!c.ruhezeit(7) && !c.ruhezeit(12) && !c.ruhezeit(21));
+        c.ruhe_von = 13;
+        c.ruhe_bis = 15;
+        assert!(c.ruhezeit(13) && c.ruhezeit(14) && !c.ruhezeit(15) && !c.ruhezeit(12));
+        c.ruhe_bis = 13;
+        assert!(!c.ruhezeit(13), "gleiche Stunden: keine Ruhezeit");
+    }
+
     use super::*;
 
     #[test]
