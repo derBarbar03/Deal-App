@@ -251,6 +251,15 @@ pub struct Config {
     pub renotify_drop_pct: u32,
     /// Optionaler Amazon-Partner-Tag für Links (z. B. "meintag-21").
     pub partner_tag: String,
+    /// Neue Deals zusätzlich an einen Telegram-Bot schicken
+    pub telegram_enabled: bool,
+    pub telegram_token: String,
+    pub telegram_chat: String,
+    /// Neue Deals zusätzlich an einen Discord-Webhook schicken
+    pub discord_enabled: bool,
+    pub discord_webhook: String,
+    /// Feed-Deals mit ASIN automatisch auf die Merkliste setzen, um weitere Preisstürze zu sehen
+    pub feed_auf_merkliste: bool,
 
     // --- Quelle: RSS-Feeds (kostenlos) ----------------------------------
     pub feeds_enabled: bool,
@@ -328,6 +337,12 @@ impl Default for Config {
             notifications: true,
             renotify_drop_pct: 3,
             partner_tag: String::new(),
+            telegram_enabled: false,
+            telegram_token: String::new(),
+            telegram_chat: String::new(),
+            discord_enabled: false,
+            discord_webhook: String::new(),
+            feed_auf_merkliste: false,
 
             feeds_enabled: true,
             feeds: default_feeds(),

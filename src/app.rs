@@ -9,7 +9,7 @@ use crate::umgebung::theme::{self, BLUE, BORDER, PROGRESS as GREEN, RED, TEXT, T
 use crate::worker::{self, AmazonState, Command, Event, Level, WorkerHandle};
 use deal_app::category::{self as cat, MainCategory};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const MAX_LOG: usize = 300;
@@ -108,6 +108,8 @@ pub struct DealApp {
     chart: Option<(String, Vec<(i64, i64)>)>,
     save_msg: Option<(Instant, String)>,
     fenstertitel: String,
+    /// Gemessene Höhe jeder Deal-Karte. Karten außer Sicht werden nicht gezeichnet, nur ihre Höhe reserviert.
+    kartenhoehen: HashMap<i64, f32>,
 }
 
 impl DealApp {
@@ -150,6 +152,7 @@ impl DealApp {
             chart: None,
             save_msg: None,
             fenstertitel: String::new(),
+            kartenhoehen: HashMap::new(),
         }
     }
 
@@ -477,9 +480,19 @@ impl DealApp {
 
         let now = chrono::Utc::now().timestamp();
         let mut actions = Vec::new();
+        let mut gemessen = Vec::new();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for i in visible {
                 let s = &self.deals[i];
+                // Außer Sicht: nur Platz in der zuletzt gemessenen Höhe, spart Zeichnen und Bilder
+                let hoehe = self.kartenhoehen.get(&s.id).copied().unwrap_or(170.0);
+                let platz = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), hoehe));
+                if !ui.is_rect_visible(platz) {
+                    ui.allocate_space(vec2(ui.available_width(), hoehe));
+                    ui.add_space(8.0);
+                    continue;
+                }
+                let oben = ui.cursor().min.y;
                 let ctx = CardCtx {
                     cfg: &self.cfg,
                     category: s.category,
@@ -494,9 +507,11 @@ impl DealApp {
                 if let Some(a) = deal_card(ui, &ctx, &s.deal) {
                     actions.push(a);
                 }
+                gemessen.push((s.id, ui.min_rect().bottom() - oben));
                 ui.add_space(8.0);
             }
         });
+        self.kartenhoehen.extend(gemessen);
         for a in actions {
             match a {
                 Command::MarkRead(ids, read) => self.mark_read(ids, read),
@@ -655,6 +670,7 @@ impl DealApp {
     fn settings(&mut self, ui: &mut egui::Ui) {
         self.save_bar(ui);
         let accent = self.accent;
+        let mut test_senden = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let d = &mut self.draft;
 
@@ -813,6 +829,10 @@ impl DealApp {
                 ui.label("Ø zählt ab");
                 ui.add(egui::Slider::new(&mut d.watch_min_samples, 2..=50).suffix(" Messungen"));
                 ui.end_row();
+                ui.label("Merkliste füllen");
+                ui.checkbox(&mut d.feed_auf_merkliste, "Feed-Deals automatisch übernehmen, bis 60 Artikel")
+                    .on_hover_text("So meldet die App weitere Preisstürze eines Artikels, den ein Feed schon einmal gebracht hat.");
+                ui.end_row();
                 ui.label("EU-Preise");
                 ui.checkbox(&mut d.eu_compare, "In anderen EU-Shops vergleichen · fr, it, es, nl, be")
                     .on_hover_text("Je Artikel höchstens einmal am Tag, ein Abruf pro Shop.");
@@ -939,6 +959,40 @@ impl DealApp {
                 });
             }
 
+            abschnitt(ui, "Telegram und Discord", accent, |ui| {
+                ui.label("Telegram");
+                ui.checkbox(&mut d.telegram_enabled, "Neue Deals an einen Telegram-Bot schicken");
+                ui.end_row();
+                ui.label("Bot-Token");
+                ui.add(egui::TextEdit::singleline(&mut d.telegram_token).password(true).hint_text("von @BotFather").desired_width(320.0));
+                ui.end_row();
+                ui.label("Chat-ID");
+                ui.add(egui::TextEdit::singleline(&mut d.telegram_chat).hint_text("etwa 123456789").desired_width(160.0));
+                ui.end_row();
+                ui.label("Discord");
+                ui.checkbox(&mut d.discord_enabled, "Neue Deals an einen Discord-Webhook schicken");
+                ui.end_row();
+                ui.label("Webhook");
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.discord_webhook)
+                        .password(true)
+                        .hint_text("https://discord.com/api/webhooks/…")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.end_row();
+                ui.label("");
+                hinweis(
+                    ui,
+                    "Telegram: Bot bei @BotFather anlegen und ihm einmal schreiben, die Chat-ID zeigt etwa @userinfobot. Discord: Kanal bearbeiten, Integrationen, Webhooks. Höchstens zehn Meldungen je Runde, der Rest als Zusammenfassung.",
+                );
+                ui.end_row();
+                ui.label("");
+                if ui.button("Testnachricht senden").on_hover_text("Mit den Angaben oben, auch ungespeichert. Ergebnis im Protokoll").clicked() {
+                    test_senden = true;
+                }
+                ui.end_row();
+            });
+
             abschnitt(ui, "Benachrichtigungen", accent, |ui| {
                 ui.label("Windows");
                 ui.checkbox(&mut d.notifications, "Benachrichtigungen anzeigen");
@@ -966,6 +1020,10 @@ impl DealApp {
             });
             ui.add_space(12.0);
         });
+        if test_senden {
+            self.send(Command::TestNachricht(Box::new(self.draft.clone())));
+            self.save_msg = Some((Instant::now(), "Testnachricht unterwegs · Ergebnis im Protokoll".into()));
+        }
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui) {
@@ -1416,7 +1474,9 @@ fn price_row(ui: &mut egui::Ui, d: &FoundDeal) {
     });
     let mut parts = Vec::new();
     if d.reference.is_some() {
-        parts.push(format!("Vergleich {}", d.reference_label));
+        // "Vergleichspreis laut Beitrag" nicht als "Vergleich Vergleichspreis …" zeigen
+        let l = &d.reference_label;
+        parts.push(if l.to_lowercase().starts_with("vergleich") { l.clone() } else { format!("Vergleich {l}") });
     } else if d.price.is_some() {
         parts.push("kein Vergleichspreis bekannt".to_string());
     }

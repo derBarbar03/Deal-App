@@ -179,9 +179,14 @@ cargo test live_feeds -- --ignored --nocapture
 | `src/config.rs` | Einstellungen (JSON) |
 | `src/demo.rs` | Beispieldaten für den Keepa-Demo-Modus |
 
+## Meldewege
+
+- **Windows-Benachrichtigung**: Klick auf die Meldung öffnet das Angebot im Browser.
+- **Telegram und Discord**: in den Einstellungen einen Telegram-Bot mit Chat-ID oder einen Discord-Webhook eintragen. "Testnachricht senden" prüft die Angaben, das Ergebnis steht im Protokoll. Höchstens zehn Meldungen je Runde, der Rest als Zusammenfassung. Gilt auch für den Server.
+- **Merkliste füllen**: Unter Amazon direkt übernimmt die App auf Wunsch jeden Feed-Deal mit ASIN auf die Merkliste, bis 60 Artikel. So meldet sie weitere Preisstürze eines Artikels.
+
+Im Hintergrund läuft die App am besten in der [App-Umgebung](https://github.com/derBarbar03/Rust-App-Umgebung): Mit Infobereich und Start mit Windows arbeitet sie unsichtbar weiter.
+
 ## Ideen für die nächsten Schritte
 
-- Tray-Icon + Autostart, damit die App unsichtbar im Hintergrund läuft
-- Klick auf Benachrichtigung öffnet direkt das Angebot
-- Feed-Deals automatisch auf die Merkliste übernehmen, um weitere Preisstürze zu erkennen
-- Zusätzliche Kanäle (Discord-Webhook, Telegram)
+- Preisverlauf der Merkliste als CSV exportieren

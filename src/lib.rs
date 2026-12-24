@@ -8,6 +8,7 @@ pub mod config;
 pub mod deals;
 pub mod demo;
 pub mod feeds;
+pub mod kanaele;
 pub mod keepa;
 pub mod mailalerts;
 #[cfg(feature = "server")]

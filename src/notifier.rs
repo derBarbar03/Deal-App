@@ -1,55 +1,43 @@
 //! Desktop-Benachrichtigungen (unter Windows als Toast im Info-Center).
+//! Ein Klick auf die Meldung öffnet das Angebot im Browser.
 
-use crate::deals::{FoundDeal, eur};
+use crate::deals::FoundDeal;
 
-pub fn notify_deal(deal: &FoundDeal) {
-    show(&headline(deal), &format!("{}\n{}", deal.title, deal.source));
+/// Meldet einen Deal. `link` öffnet sich beim Klick auf die Meldung.
+pub fn notify_deal(deal: &FoundDeal, link: Option<String>) {
+    show(&headline(deal), &format!("{}\n{}", deal.title, deal.source), link);
 }
 
 /// Kurzfassung für die Toast-Überschrift, z. B. "-32 % · 149,99 € (Ø 219,00 €)".
 pub fn headline(deal: &FoundDeal) -> String {
-    let mut parts = Vec::new();
-    if deal.target_reached {
-        parts.push("Wunschpreis erreicht".to_string());
-    }
-    if let Some(d) = deal.discount_pct
-        && d > 0.0
-    {
-        parts.push(format!("-{d:.0} %"));
-    }
-    match (deal.price, deal.reference) {
-        (Some(p), Some(r)) => parts.push(format!(
-            "{} statt {} ({})",
-            eur(p),
-            eur(r),
-            deal.reference_label
-        )),
-        (Some(p), None) => parts.push(eur(p)),
-        _ => {}
-    }
-    if deal.is_all_time_low {
-        parts.push("Tiefstpreis".into());
-    }
-    if parts.is_empty() {
-        parts.push("Neuer Deal".into());
-    }
-    parts.join(" · ")
+    crate::kanaele::kopfzeile(deal)
 }
 
 pub fn notify_summary(count: usize) {
-    show(
-        &format!("{count} neue Deals gefunden"),
-        "Details in der Deal-App",
-    );
+    show(&format!("{count} neue Deals gefunden"), "Details in der Deal-App", None);
 }
 
-fn show(summary: &str, body: &str) {
-    let result = notify_rust::Notification::new()
-        .appname("Deal-App")
-        .summary(summary)
-        .body(body)
-        .show();
-    if let Err(e) = result {
-        eprintln!("Benachrichtigung fehlgeschlagen: {e}");
+fn show(summary: &str, body: &str, link: Option<String>) {
+    let result = notify_rust::Notification::new().appname("Deal-App").summary(summary).body(body).show();
+    match result {
+        Ok(handle) => klick_oeffnet(handle, link),
+        Err(e) => eprintln!("Benachrichtigung fehlgeschlagen: {e}"),
     }
 }
+
+/// Wartet im Hintergrund auf einen Klick auf die Meldung und öffnet dann den Link.
+/// Der Faden endet, sobald die Meldung angeklickt, geschlossen oder abgelaufen ist.
+#[cfg(windows)]
+fn klick_oeffnet(handle: notify_rust::NotificationHandle, link: Option<String>) {
+    let Some(link) = link else { return };
+    std::thread::spawn(move || {
+        let _ = handle.wait_for_response(move |r: &notify_rust::NotificationResponse| {
+            if matches!(r, notify_rust::NotificationResponse::Default) {
+                let _ = open::that(&link);
+            }
+        });
+    });
+}
+
+#[cfg(not(windows))]
+fn klick_oeffnet<H>(_handle: H, _link: Option<String>) {}

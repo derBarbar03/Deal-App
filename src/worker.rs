@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 /// Max. Anzahl einzelner Toasts pro Durchlauf; der Rest wird zusammengefasst.
 #[cfg(feature = "gui")]
 const MAX_SINGLE_TOASTS: usize = 3;
+/// Automatisch übernimmt die Merkliste Feed-Deals nur bis zu dieser Größe, um Amazon nicht zu oft abzufragen
+const MERKLISTE_AUTO_MAX: usize = 60;
 /// Zeitraum, in dem ein Artikel nicht erneut gemeldet wird (außer bei weiterem Preissturz).
 const DEDUPE_WINDOW_SECS: i64 = 24 * 3600;
 /// Pause nach einer Bot-Abfrage von Amazon (verdoppelt sich bis zum Maximum).
@@ -50,6 +52,8 @@ pub enum Command {
     SetTarget(String, Option<i64>),
     CheckWatch(String),
     LoadPriceHistory(String),
+    /// Testnachricht über Telegram und Discord mit diesen Einstellungen
+    TestNachricht(Box<Config>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +167,8 @@ struct Worker {
     eu_checked: HashMap<String, i64>,
     /// Warnung zum falschen Amazon-Standort bereits ausgegeben.
     location_warned: bool,
+    /// Telegram und Discord
+    kanaele: crate::kanaele::Kanaele,
 }
 
 /// Preisvergleich eines Artikels in weiteren EU-Shops (ein Abruf pro Shop).
@@ -203,6 +209,7 @@ impl Worker {
             eu_queue: VecDeque::new(),
             eu_checked: HashMap::new(),
             location_warned: false,
+            kanaele: crate::kanaele::Kanaele::default(),
         }
     }
 
@@ -328,6 +335,19 @@ impl Worker {
                 let h = self.store.history(&asin, now).unwrap_or_default();
                 self.out.send(Event::PriceHistory(asin, h));
             }
+            Command::TestNachricht(cfg) => {
+                if !crate::kanaele::aktiv(&cfg) {
+                    self.out.log(Level::Warn, "Testnachricht: kein Weg eingerichtet");
+                } else {
+                    let fehler = self.kanaele.senden(&cfg, "Testnachricht von der Deal-App");
+                    if fehler.is_empty() {
+                        self.out.log(Level::Info, "Testnachricht gesendet");
+                    }
+                    for f in fehler {
+                        self.out.log(Level::Error, format!("Testnachricht · {f}"));
+                    }
+                }
+            }
         }
         self.emit_schedule();
     }
@@ -405,13 +425,56 @@ impl Worker {
         #[cfg(feature = "gui")]
         if self.cfg.notifications {
             for d in deals.iter().take(MAX_SINGLE_TOASTS) {
-                notifier::notify_deal(d);
+                notifier::notify_deal(d, crate::kanaele::link(&self.cfg, d));
             }
             if deals.len() > MAX_SINGLE_TOASTS {
                 notifier::notify_summary(deals.len());
             }
         }
+        self.kanaele_melden(&deals);
+        self.feed_deals_merken(&deals, now);
         self.out.send(Event::NewDeals(stored));
+    }
+
+    /// Neue Deals an Telegram und Discord, höchstens `MAX_EINZELN` einzeln, den Rest zusammengefasst.
+    fn kanaele_melden(&mut self, deals: &[FoundDeal]) {
+        if !crate::kanaele::aktiv(&self.cfg) {
+            return;
+        }
+        let echte: Vec<&FoundDeal> = deals.iter().filter(|d| !d.demo).collect();
+        let mut texte: Vec<String> = echte.iter().take(crate::kanaele::MAX_EINZELN).map(|d| crate::kanaele::text(&self.cfg, d)).collect();
+        if echte.len() > crate::kanaele::MAX_EINZELN {
+            texte.push(format!("{} weitere Deals in der Deal-App", echte.len() - crate::kanaele::MAX_EINZELN));
+        }
+        for t in texte {
+            for f in self.kanaele.senden(&self.cfg, &t) {
+                self.out.log(Level::Warn, f);
+            }
+        }
+    }
+
+    /// Feed-Deals mit ASIN auf die Merkliste setzen, wenn eingeschaltet. So fallen weitere Preisstürze auf.
+    fn feed_deals_merken(&mut self, deals: &[FoundDeal], now: i64) {
+        if !self.cfg.feed_auf_merkliste || !self.cfg.amazon_enabled {
+            return;
+        }
+        let mut anzahl = self.store.watch_count().unwrap_or(usize::MAX);
+        let mut neu = 0;
+        for d in deals.iter().filter(|d| d.kind == SourceKind::Feed && !d.asin.is_empty() && !d.demo) {
+            if anzahl >= MERKLISTE_AUTO_MAX {
+                self.out.log(Level::Info, format!("Merkliste hat {MERKLISTE_AUTO_MAX} Artikel · keine weiteren Feed-Deals übernommen"));
+                break;
+            }
+            if let Ok(true) = self.store.add_watch(&d.asin, None, Some(&d.title), now) {
+                anzahl += 1;
+                neu += 1;
+            }
+        }
+        if neu > 0 {
+            self.out.log(Level::Info, format!("{neu} Feed-Deals auf die Merkliste gesetzt"));
+            self.amazon_next = self.amazon_earliest();
+            self.emit_watchlist();
+        }
     }
 
     /// Wurde dieser Artikel in den letzten 24 h schon zu einem ähnlichen Preis gemeldet?

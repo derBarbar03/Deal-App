@@ -246,6 +246,11 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Anzahl der Artikel auf der Merkliste
+    pub fn watch_count(&self) -> rusqlite::Result<usize> {
+        self.conn.query_row("SELECT COUNT(*) FROM watch", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+
     pub fn remove_watch(&self, asin: &str) -> rusqlite::Result<()> {
         self.conn
             .execute("DELETE FROM watch WHERE asin = ?1", params![asin])?;
