@@ -112,6 +112,8 @@ pub struct DealApp {
     kartenhoehen: HashMap<i64, f32>,
     /// Ergebnis des CSV-Exports der Merkliste
     export_msg: Option<(Instant, String, bool)>,
+    /// Sortierung der Merkliste
+    merk_sort: MerkSort,
     /// Deals ausgeschlossener Händler. Die Prüfung kostet viele Zeichenketten, also nur neu,
     /// wenn sich die Deals (Zähler `deals_stand`) oder die Händlerliste ändern.
     ausgeschlossen: HashSet<i64>,
@@ -161,6 +163,7 @@ impl DealApp {
             fenstertitel: String::new(),
             kartenhoehen: HashMap::new(),
             export_msg: None,
+            merk_sort: MerkSort::Neueste,
             ausgeschlossen: HashSet::new(),
             ausgeschlossen_fuer: (u64::MAX, String::new()),
             deals_stand: 0,
@@ -613,6 +616,11 @@ impl DealApp {
         if !self.watchlist.is_empty() {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("merk_sort").selected_text(self.merk_sort.name()).show_ui(ui, |ui| {
+                    for s in MerkSort::ALLE {
+                        ui.selectable_value(&mut self.merk_sort, s, s.name());
+                    }
+                });
                 if ui.small_button("Preisverlauf als CSV").on_hover_text("Alle Messungen der Merkliste, gespeichert unter Downloads").clicked() {
                     self.csv_exportieren();
                 }
@@ -637,8 +645,9 @@ impl DealApp {
         let mut actions: Vec<Command> = Vec::new();
         let mut open_chart: Option<String> = None;
         let mut close_chart = false;
+        let reihenfolge = merk_reihenfolge(&self.watchlist, self.merk_sort);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for item in &self.watchlist {
+            for item in reihenfolge.iter().map(|&i| &self.watchlist[i]) {
                 karte(ui, egui::Id::unique(("merkliste", &item.asin)), accent, None, |ui, hover| {
                     ui.horizontal(|ui| {
                         thumbnail(ui, item.image.as_deref(), 64.0);
@@ -1685,4 +1694,65 @@ fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<String> {
         }
     });
     ausschliessen
+}
+
+/// Sortierung der Merkliste
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum MerkSort {
+    Neueste,
+    Wunschpreis,
+    UnterSchnitt,
+    Titel,
+}
+
+impl MerkSort {
+    const ALLE: [MerkSort; 4] = [MerkSort::Neueste, MerkSort::Wunschpreis, MerkSort::UnterSchnitt, MerkSort::Titel];
+    fn name(self) -> &'static str {
+        match self {
+            MerkSort::Neueste => "Zuletzt hinzugefügt",
+            MerkSort::Wunschpreis => "Am nächsten am Wunschpreis",
+            MerkSort::UnterSchnitt => "Am weitesten unter Ø",
+            MerkSort::Titel => "Titel A–Z",
+        }
+    }
+}
+
+/// Reihenfolge der Merkliste als Indizes. Artikel ohne die nötigen Werte stehen hinten.
+fn merk_reihenfolge(items: &[WatchItem], sort: MerkSort) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..items.len()).collect();
+    let verhaeltnis = |it: &WatchItem, bezug: Option<i64>| match (it.last_price, bezug) {
+        (Some(p), Some(b)) if b > 0 => p as f64 / b as f64,
+        _ => f64::INFINITY,
+    };
+    match sort {
+        MerkSort::Neueste => {}
+        MerkSort::Wunschpreis => idx.sort_by(|&a, &b| verhaeltnis(&items[a], items[a].target).total_cmp(&verhaeltnis(&items[b], items[b].target))),
+        MerkSort::UnterSchnitt => idx.sort_by(|&a, &b| verhaeltnis(&items[a], items[a].stats.avg).total_cmp(&verhaeltnis(&items[b], items[b].stats.avg))),
+        MerkSort::Titel => idx.sort_by_cached_key(|&i| items[i].title.as_deref().unwrap_or(&items[i].asin).to_lowercase()),
+    }
+    idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(asin: &str, preis: Option<i64>, wunsch: Option<i64>, schnitt: Option<i64>) -> WatchItem {
+        let mut it = WatchItem { asin: asin.into(), title: Some(asin.into()), last_price: preis, target: wunsch, ..Default::default() };
+        it.stats.avg = schnitt;
+        it
+    }
+
+    #[test]
+    fn merkliste_sortieren() {
+        let items = vec![
+            item("c", Some(150), Some(100), Some(200)),
+            item("a", Some(105), Some(100), Some(100)),
+            item("b", None, Some(100), None),
+        ];
+        assert_eq!(merk_reihenfolge(&items, MerkSort::Neueste), vec![0, 1, 2]);
+        assert_eq!(merk_reihenfolge(&items, MerkSort::Wunschpreis), vec![1, 0, 2], "1,05 vor 1,5, ohne Preis hinten");
+        assert_eq!(merk_reihenfolge(&items, MerkSort::UnterSchnitt), vec![0, 1, 2], "0,75 vor 1,05");
+        assert_eq!(merk_reihenfolge(&items, MerkSort::Titel), vec![1, 2, 0]);
+    }
 }
