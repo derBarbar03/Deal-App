@@ -283,6 +283,24 @@ impl DealApp {
         }
     }
 
+    /// Händler an die Ausschlussliste hängen, speichern und dem Worker geben
+    fn haendler_ausschliessen(&mut self, haendler: &str) {
+        if self.cfg.merchant_excluded(Some(haendler), "") {
+            return;
+        }
+        let liste = self.cfg.excluded_merchants.trim().trim_end_matches(',').trim().to_string();
+        let neu = if liste.is_empty() { haendler.to_string() } else { format!("{liste}, {haendler}") };
+        // Nur dieses Feld ändern: Ungespeichertes auf der Einstellungsseite bleibt im Entwurf
+        self.cfg.excluded_merchants = neu.clone();
+        self.draft.excluded_merchants = neu;
+        let msg = match self.cfg.save() {
+            Ok(()) => format!("{haendler} ausgeschlossen · Einstellungen, Deal-Kriterien"),
+            Err(e) => format!("Nicht gespeichert · {e}"),
+        };
+        self.save_msg = Some((Instant::now(), msg));
+        self.send(Command::UpdateConfig(Box::new(self.cfg.clone())));
+    }
+
     fn apply_settings(&mut self) {
         self.cfg = self.draft.clone();
         let msg = match self.cfg.save() {
@@ -317,7 +335,7 @@ impl DealApp {
             }
             if matches!(self.seite, Seite::Deals | Seite::Gelesen) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let suche = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Titel filtern, etwa SSD, RTX, Monitor · Strg+F").desired_width(300.0));
+                    let suche = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Titel filtern, etwa SSD, RTX · Strg+F").desired_width(300.0));
                     // Strg+F springt in die Suche, Esc leert sie
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
                         suche.request_focus();
@@ -553,6 +571,7 @@ impl DealApp {
         for a in actions {
             match a {
                 Command::MarkRead(ids, read) => self.mark_read(ids, read),
+                Command::HaendlerAusschliessen(m) => self.haendler_ausschliessen(&m),
                 other => self.send(other),
             }
         }
@@ -1448,7 +1467,9 @@ fn deal_card(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<Command> {
                 ui.add_space(2.0);
                 price_row(ui, d);
                 ui.add_space(2.0);
-                badges(ui, c, d);
+                if let Some(m) = badges(ui, c, d) {
+                    action = Some(Command::HaendlerAusschliessen(m));
+                }
                 if let Some(w) = &d.warehouse_comment {
                     ui.label(RichText::new(w).italics().small().color(TEXT_MUTED));
                 }
@@ -1587,7 +1608,9 @@ fn price_row(ui: &mut egui::Ui, d: &FoundDeal) {
 }
 
 /// Etiketten: Zustände farbig, Herkunft und Kategorie leise.
-fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {
+/// Etiketten des Deals. Rechtsklick auf den Händler bietet an, ihn auszuschließen: dann dessen Name.
+fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) -> Option<String> {
+    let mut ausschliessen = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if d.demo {
@@ -1618,7 +1641,23 @@ fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {
         if let Some(m) = &d.merchant
             && d.kind == SourceKind::Feed
         {
-            chip(ui, m, None);
+            // Feste ID je Deal: Kommen neue Deals dazu, verschiebt sich die Karte, das Menü bleibt trotzdem offen
+            let r = ui
+                .push_id(("haendler", c.id), |ui| {
+                    egui::Frame::new()
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(theme::RADIUS)
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| ui.add(egui::Label::new(RichText::new(m).size(11.0).color(TEXT_MUTED)).sense(Sense::click())))
+                        .inner
+                })
+                .inner;
+            r.on_hover_text("Rechtsklick: Händler ausschließen").context_menu(|ui| {
+                if ui.button(format!("{m} ausschließen")).clicked() {
+                    ausschliessen = Some(m.clone());
+                    ui.close();
+                }
+            });
         }
         if let Some(pt) = d.price_type
             && d.kind == SourceKind::Keepa
@@ -1632,4 +1671,5 @@ fn badges(ui: &mut egui::Ui, c: &CardCtx, d: &FoundDeal) {
             chip(ui, &format!("-{p} % in 48 h"), None);
         }
     });
+    ausschliessen
 }

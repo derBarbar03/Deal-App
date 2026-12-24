@@ -54,6 +54,8 @@ pub enum Command {
     LoadPriceHistory(String),
     /// Testnachricht über Telegram und Discord mit diesen Einstellungen
     TestNachricht(Box<Config>),
+    /// Händler auf die Ausschlussliste. Erledigt die Oberfläche selbst, sie speichert die Einstellungen
+    HaendlerAusschliessen(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,6 +337,7 @@ impl Worker {
                 let h = self.store.history(&asin, now).unwrap_or_default();
                 self.out.send(Event::PriceHistory(asin, h));
             }
+            Command::HaendlerAusschliessen(_) => {}
             Command::TestNachricht(cfg) => {
                 if !crate::kanaele::aktiv(&cfg) {
                     self.out.log(Level::Warn, "Testnachricht: kein Weg eingerichtet");
