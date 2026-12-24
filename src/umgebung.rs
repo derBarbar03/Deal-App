@@ -30,6 +30,11 @@ pub mod befehl {
     pub const NAECHSTER_TAB: usize = 1;
     pub const VORHERIGER_TAB: usize = 2;
     pub const START: usize = 3;
+    // 4 und 5 nutzt die Umgebung selbst
+    /// Aktiven Tab schließen, Strg+W
+    pub const TAB_SCHLIESSEN: usize = 6;
+    /// Zuletzt geschlossenen Tab wieder öffnen, Strg+Umschalt+T
+    pub const WIEDER_OEFFNEN: usize = 7;
     /// Tab 1 bis 9 ist `TAB + n`
     pub const TAB: usize = 10;
 }
@@ -161,7 +166,9 @@ mod win {
                 let befehl = match w {
                     VK_TAB if umschalt => Some(VORHERIGER_TAB),
                     VK_TAB => Some(NAECHSTER_TAB),
+                    0x54 if umschalt => Some(WIEDER_OEFFNEN),
                     0x54 => Some(START),
+                    0x57 => Some(TAB_SCHLIESSEN),
                     0x31..=0x39 => Some(TAB + (w - 0x30)),
                     _ => None,
                 };
