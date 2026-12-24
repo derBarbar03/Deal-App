@@ -39,6 +39,11 @@ jobs:
         run: |
           tag="build-${{ github.run_number }}"
           if gh release view "$tag" > /dev/null 2>&1; then gh release delete "$tag" --cleanup-tag --yes; fi
+          # Text: alle Commits seit dem letzten Release. Erste Zeile kurz für "Neu" in der App-Umgebung, darunter die Liste
+          vorher=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [ -n "$vorher" ] && gh api "repos/$GITHUB_REPOSITORY/compare/$vorher...$GITHUB_SHA" --jq '.commits[].commit.message | split("\n")[0]' > titel.txt 2> /dev/null && [ -s titel.txt ]; then
+            NOTIZ="$(tac titel.txt | paste -sd '|' - | sed 's/|/ · /g')"$'\n\n'"$(tac titel.txt | sed 's/^/- /')"
+          fi
           gh release create "$tag" target/release/deal-app.exe \
             --title "Build ${{ github.run_number }}" --notes "$NOTIZ" --target "$GITHUB_SHA" --latest
           # Nur die letzten 5 Builds behalten
