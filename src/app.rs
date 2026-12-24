@@ -112,6 +112,11 @@ pub struct DealApp {
     kartenhoehen: HashMap<i64, f32>,
     /// Ergebnis des CSV-Exports der Merkliste
     export_msg: Option<(Instant, String, bool)>,
+    /// Deals ausgeschlossener Händler. Die Prüfung kostet viele Zeichenketten, also nur neu,
+    /// wenn sich die Deals (Zähler `deals_stand`) oder die Händlerliste ändern.
+    ausgeschlossen: HashSet<i64>,
+    ausgeschlossen_fuer: (u64, String),
+    deals_stand: u64,
 }
 
 impl DealApp {
@@ -156,17 +161,24 @@ impl DealApp {
             fenstertitel: String::new(),
             kartenhoehen: HashMap::new(),
             export_msg: None,
+            ausgeschlossen: HashSet::new(),
+            ausgeschlossen_fuer: (u64::MAX, String::new()),
+            deals_stand: 0,
         }
     }
 
     fn handle_events(&mut self) {
         while let Ok(ev) = self.worker.rx.try_recv() {
             match ev {
-                Event::History(h) => self.deals = h,
+                Event::History(h) => {
+                    self.deals = h;
+                    self.deals_stand += 1;
+                }
                 Event::NewDeals(mut new) => {
                     new.append(&mut self.deals);
                     self.deals = new;
                     self.deals.truncate(MAX_DEALS);
+                    self.deals_stand += 1;
                 }
                 Event::Tokens(t) => self.tokens = Some(t),
                 Event::Busy(b) => self.busy = b,
@@ -204,16 +216,31 @@ impl DealApp {
     }
 
     /// Deal anzeigen? Ausgeschlossene Händler werden auch nachträglich ausgeblendet.
-    fn shown(&self, d: &FoundDeal) -> bool {
-        !self.cfg.merchant_excluded(d.merchant.as_deref(), &d.title)
+    fn shown(&self, s: &StoredDeal) -> bool {
+        !self.ausgeschlossen.contains(&s.id)
+    }
+
+    /// Ausgeschlossene Händler neu bestimmen, wenn sich Deals oder Händlerliste geändert haben
+    fn ausschluss_aktualisieren(&mut self) {
+        let schluessel = (self.deals_stand, self.cfg.excluded_merchants.clone());
+        if self.ausgeschlossen_fuer == schluessel {
+            return;
+        }
+        self.ausgeschlossen = self
+            .deals
+            .iter()
+            .filter(|s| self.cfg.merchant_excluded(s.deal.merchant.as_deref(), &s.deal.title))
+            .map(|s| s.id)
+            .collect();
+        self.ausgeschlossen_fuer = schluessel;
     }
 
     fn unread_count(&self) -> usize {
-        self.deals.iter().filter(|s| !s.read && self.shown(&s.deal)).count()
+        self.deals.iter().filter(|s| !s.read && self.shown(s)).count()
     }
 
     fn read_count(&self) -> usize {
-        self.deals.iter().filter(|s| s.read && self.shown(&s.deal)).count()
+        self.deals.iter().filter(|s| s.read && self.shown(s)).count()
     }
 
     /// Sichtbare Deals (Indizes) nach der gewählten Reihenfolge sortieren.
@@ -392,7 +419,7 @@ impl DealApp {
 
             // Anzahl je Kategorie im aktuellen Tab für die Auswahlliste.
             let mut counts: std::collections::HashMap<cat::Category, usize> = Default::default();
-            for s in self.deals.iter().filter(|s| s.read == read_tab && self.shown(&s.deal)) {
+            for s in self.deals.iter().filter(|s| s.read == read_tab && self.shown(s)) {
                 *counts.entry(s.category).or_default() += 1;
             }
             let main_count = |m: MainCategory| -> usize { m.subs().map(|c| counts.get(&c).copied().unwrap_or(0)).sum() };
@@ -435,7 +462,7 @@ impl DealApp {
             .deals
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.read == read_tab && self.shown(&s.deal) && self.cat_filter.matches(s.category))
+            .filter(|(_, s)| s.read == read_tab && self.shown(s) && self.cat_filter.matches(s.category))
             .map(|(i, s)| (i, &s.deal))
             .filter(|(_, d)| {
                 let source_ok = match self.source_filter {
@@ -1050,6 +1077,7 @@ impl DealApp {
                 if theme::action_button(ui, "Gemeldete Deals löschen", RED).clicked() {
                     self.send(Command::ClearHistory);
                     self.deals.clear();
+                    self.deals_stand += 1;
                 }
                 ui.add_space(8.0);
                 ui.label(RichText::new(Config::dir().display().to_string()).small().color(TEXT_MUTED));
@@ -1086,6 +1114,7 @@ impl DealApp {
 impl eframe::App for DealApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.ausschluss_aktualisieren();
         // Countdowns in der Seitenleiste aktualisieren.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
 
