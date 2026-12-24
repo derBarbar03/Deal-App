@@ -317,7 +317,15 @@ impl DealApp {
             }
             if matches!(self.seite, Seite::Deals | Seite::Gelesen) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Titel filtern, etwa SSD, RTX, Monitor").desired_width(300.0));
+                    let suche = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Titel filtern, etwa SSD, RTX, Monitor · Strg+F").desired_width(300.0));
+                    // Strg+F springt in die Suche, Esc leert sie
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                        suche.request_focus();
+                    }
+                    if (suche.has_focus() || suche.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.search.clear();
+                        suche.surrender_focus();
+                    }
                 });
             }
         });
