@@ -9,6 +9,7 @@
 //!   die Umgebung setzt es dann als Tab ein.
 //! - Strg+Tab, Strg+Umschalt+Tab, Strg+T und Strg+1 bis 9 gehen an die Umgebung,
 //!   auch wenn die App den Fokus hat.
+//! - Textfelder zeigen ihren Cursor auch eingebettet: Ist die Umgebung das aktive Fenster, gilt die App als fokussiert.
 //! - `theme` ist das Design Minimal Dark. `run_native` wendet es beim Start an.
 //!   In der Umgebung kommt die Akzentfarbe von der Umgebung.
 //!
@@ -16,7 +17,7 @@
 #![allow(dead_code)]
 
 /// Version dieser Datei. Die Umgebung zeigt sie nicht an, sie hilft beim Aktualisieren.
-pub const SDK_VERSION: u32 = 1;
+pub const SDK_VERSION: u32 = 2;
 
 /// Fenster-Handle der Umgebung, gesetzt beim Start einer App aus der Umgebung unter Windows
 pub const ENV_HOST: &str = "RUST_APP_UMGEBUNG_HWND";
@@ -98,9 +99,34 @@ pub fn run_native(app_name: &str, mut options: eframe::NativeOptions, app_creato
         Box::new(move |cc: &eframe::CreationContext<'_>| {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, theme::accent(None));
+            if let Some(host) = host_fenster() {
+                cc.egui_ctx.add_plugin(FokusInDerUmgebung { host });
+            }
             app_creator(cc)
         }),
     )
+}
+
+/// egui zeichnet den Cursor in Textfeldern nur, wenn das Fenster den Fokus hat. Ein in die Umgebung eingebettetes
+/// Fenster bekommt diese Meldung von Windows nicht zuverlässig: Tippen geht, der Cursor bleibt unsichtbar.
+/// Ist die Umgebung (oder ein Fenster von ihr) das aktive Fenster, gilt die App deshalb als fokussiert.
+struct FokusInDerUmgebung {
+    host: isize,
+}
+
+impl eframe::egui::plugin::Plugin for FokusInDerUmgebung {
+    fn debug_name(&self) -> &'static str {
+        "FokusInDerUmgebung"
+    }
+
+    fn input_hook(&mut self, _ctx: &eframe::egui::Context, input: &mut eframe::egui::RawInput) {
+        #[cfg(windows)]
+        if !input.focused && win::host_aktiv(self.host) {
+            input.focused = true;
+        }
+        #[cfg(not(windows))]
+        let _ = (self.host, input);
+    }
 }
 
 #[cfg(windows)]
@@ -115,6 +141,8 @@ mod win {
         fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
         fn RegisterWindowMessageW(name: *const u16) -> u32;
         fn GetKeyState(key: i32) -> i16;
+        fn GetForegroundWindow() -> isize;
+        fn GetAncestor(hwnd: isize, flags: u32) -> isize;
     }
 
     #[link(name = "kernel32")]
@@ -182,6 +210,13 @@ mod win {
             }
         }
         unsafe { CallNextHookEx(0, code, w, l) }
+    }
+
+    /// Ist die Umgebung das aktive Fenster, oder ein Fenster, das ihr gehört (etwa ein Dialog)?
+    pub fn host_aktiv(host: isize) -> bool {
+        const GA_ROOTOWNER: u32 = 3;
+        let fg = unsafe { GetForegroundWindow() };
+        fg != 0 && (fg == host || unsafe { GetAncestor(fg, GA_ROOTOWNER) } == host)
     }
 
     /// Windows-Akzentfarbe aus der Registry (DWM AccentColor, Format 0xAABBGGRR)
